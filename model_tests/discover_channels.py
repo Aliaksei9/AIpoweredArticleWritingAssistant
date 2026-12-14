@@ -74,7 +74,7 @@ async def main():
     candidates = {}
     for entry in json.loads((root / "model_tests/channel_candidates.json").read_text(encoding="utf-8")):
         candidates[entry["username"].lower()] = dict(entry, discovered_via="existing_candidates")
-    for line in (root / "src/database/channels.txt").read_text(encoding="utf-8").splitlines():
+    for line in (root / "src/database/channels/channels.txt").read_text(encoding="utf-8").splitlines():
         address = line.partition("#")[0].strip().lstrip("@")
         if address:
             candidates.setdefault(address.lower(), dict(username=address, topic="Существующий канал", discovered_via="existing_channels"))

@@ -29,7 +29,7 @@ class AlternativeEngine:
         self.embedder=embedder;self.detector=detector;self.encoder=encoder
         self.social=SimpleNamespace(resources=catalog);self.text=text;self.heads=heads
 
-    def evaluate(self, text, topic, resource):
+    def evaluate(self, text, topic, resource, published_at=None):
         vector=self.embedder.embed_document(text);topic=topic or self.detector.detect_from_embedding(vector)
         features=self.encoder.transform([text],[topic],[vector]);score=float(self.text.predict(features)[0])
         row=dict(topic=topic,score=score,resource_id=resource.id,source=resource.source,audience=resource.audience)

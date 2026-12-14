@@ -22,7 +22,7 @@ class ApplicationError(Exception):
 @dataclass(frozen=True)
 class EditorSettings:
     root: Path = ROOT
-    text_model: Path = Path("artifacts/text_models/neural_network.joblib")
+    text_model: Path | None = None
     social_model: Path = Path("artifacts/social_metrics/model.joblib")
     max_examples: int = 5
     min_score: float = 5.0
@@ -59,18 +59,18 @@ class ModelEngine:
     """One shared E5 instance for assessment, topic detection and retrieval."""
     def __init__(self, settings):
         import torch
-        from src.assesment_conform_of_PP_text_based import AssesmentConformPPtextBased
         from src.social_metrics_prediction import SocialMetricsPredictor
+        from src.social_metrics_prediction.model_pair import DEFAULT_TEXT_MODEL, load_paired_text
         from src.database.topic_detector import ArticleTopicDetector
         torch.set_num_threads(4)
-        text_path, social_path = settings.path(settings.text_model), settings.path(settings.social_model)
-        if not text_path.exists() or not social_path.exists():
+        try:
+            self.social = SocialMetricsPredictor.load(settings.path(settings.social_model))
+            override = None if settings.text_model is None else settings.path(settings.text_model)
+            self.text = load_paired_text(self.social, fallback=settings.path(DEFAULT_TEXT_MODEL), override=override)
+        except FileNotFoundError:
             raise ApplicationError("Рабочие модели не найдены. Выполните: python -m src.social_metrics_prediction train")
-        self.text = AssesmentConformPPtextBased.load(text_path)
-        self.social = SocialMetricsPredictor.load(social_path)
-        expected = self.social.metadata.get("text_model_sha256")
-        if expected and hashlib.sha256(text_path.read_bytes()).hexdigest() != expected:
-            raise ApplicationError("Модели не согласованы. Переобучите пару: python -m src.social_metrics_prediction train")
+        except ValueError as error:
+            raise ApplicationError(f"Ошибка загрузки пары моделей. {error}") from error
         self.embedder = self.text.encoder.embedder
         self.detector = ArticleTopicDetector(self.embedder, settings.root / "src/database/topics.txt")
 
@@ -95,6 +95,7 @@ class EditorController:
         self._catalog = None
         self._catalog_time = 0
         self._database_available = False
+        self._database_resources = set()
         self._client = None
 
     async def _sync(self, function, *args):
@@ -131,23 +132,23 @@ class EditorController:
     async def _read_resources(self):
         if self._resource_loader:
             return await self._resource_loader()
-        from src.database.connection import connect_database
-        from src.database.table_classes import ResourceTable
-        from src.social_metrics_prediction import ResourceInfo
-        async with await connect_database(self._dsn()) as conn:
-            rows = await ResourceTable(conn).list_prediction_resources()
-        return [ResourceInfo.from_database(r) for r in rows if r["reader_count"] and r["reader_count"] > 0]
+        from src.social_metrics_prediction.resources import database_resources
+        return await database_resources(self._dsn())
 
     async def resources(self, refresh=False):
+        from src.social_metrics_prediction.resources import merge_resource_catalog
+
         engine = await self.ensure_ready()
         if refresh or self._catalog is None or time.monotonic()-self._catalog_time > 60:
             try:
-                catalog = await self._read_resources()
+                live = await self._read_resources()
                 self._database_available = True
             except Exception:
-                catalog = list(engine.social.resources)
+                live = []
                 self._database_available = False
-            self._catalog, self._catalog_time = catalog, time.monotonic()
+            self._database_resources = {(r.source, r.id) for r in live}
+            self._catalog = merge_resource_catalog(live, engine.social.resources)
+            self._catalog_time = time.monotonic()
         return self._catalog
 
     async def workspace(self, refresh=False):
@@ -161,7 +162,7 @@ class EditorController:
             audience_source="database" if self._database_available else "model_snapshot",
             corrections_configured=bool(config.api_key), llm_model=config.model,
             free_only=config.free_only,forecast=dict(horizon_days=FORECAST_HORIZON_DAYS,fixed_horizon=True,
-                extended_features=bool(getattr(self.engine.social,'uses_extended_features',False))))
+                extended_features=True))
 
     async def evaluate(self, text, topic, resource_id, source,published_at=None):
         from src.social_metrics_prediction.resources import resolve_resource
@@ -170,21 +171,18 @@ class EditorController:
             resource = resolve_resource(resources, resource_id, source)
         except ValueError:
             raise ApplicationError("Выберите доступный канал и тип ресурса.", 422) from None
+        audience_source = "database" if (resource.source, resource.id) in self._database_resources else "model_snapshot"
         if topic is not None and topic not in [t.name for t in self.engine.detector.topics]:
             raise ApplicationError("Выберите тему из списка или автоматическое определение.", 422)
         from src.social_metrics_prediction.forecast_context import forecast_context
         try:context=forecast_context(published_at)
         except ValueError as error:raise ApplicationError(str(error),422) from error
-        extended=bool(getattr(self.engine.social,'uses_extended_features',False))
+        from src.social_metrics_prediction.features import METRICS
         async with self._computing:
-            result = (await self._sync(self.engine.evaluate,text,topic,resource,context['published_at'])
-                      if extended else await self._sync(self.engine.evaluate,text,topic,resource))
+            result = await self._sync(self.engine.evaluate, text, topic, resource, context['published_at'])
         return dict(result, text_hash=document_hash(text), resource=asdict(resource),
-                    audience_source="database" if self._database_available else "model_snapshot",
-                    forecast=dict(context,horizon_modelled=extended,
-                        horizon_sensitive_metrics=(self.engine.social.horizon_metrics_for(resource,source)
-                            if hasattr(self.engine.social,'horizon_metrics_for') else
-                            list(getattr(self.engine.social,'horizon_sensitive_metrics',[])))))
+                    audience_source=audience_source,
+                    forecast=dict(context, horizon_modelled=True, horizon_sensitive_metrics=list(METRICS)))
 
     async def correct(self, text, topic, *, on_prepared=None):
         await self.ensure_ready()
@@ -225,6 +223,7 @@ class EditorController:
                 raise ApplicationError(explanation_for_user(error), 502) from None
         return dict(text_hash=document_hash(text), topic=raw["topic"], cards=correction_cards(text, raw),
             offset_unit="utf16", references=raw.get("references", []), context=raw.get("context", {}),
+            unchecked_sentence_ids=raw.get("unchecked_sentence_ids", []),
             retrieval=raw.get("retrieval", {}), warnings=list(dict.fromkeys([
                 *raw.get("retrieval", {}).get("warnings", []), *raw.get("context", {}).get("warnings", [])])))
 

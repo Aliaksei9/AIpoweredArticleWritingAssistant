@@ -8,10 +8,9 @@ import re
 from jsonschema import Draft202012Validator
 
 from .context import request_token_bound, sentence_batches
-from .errors import ContextBudgetError, InvalidLLMResponse
+from .errors import ContextBudgetError, InvalidLLMResponse, OpenRouterError
 from .factual_anchors import validate_rewrite_anchors
-from .json_response import load_json_response
-from .sentences import split_sentences
+from .sentences import read_sentence_rows, split_sentences
 
 WORD = re.compile(r"[^\W_]+(?:[-‑–’'][^\W_]+)*", re.UNICODE)
 REPLACEMENT = re.compile(r"[^\W_]+(?:[ \u00a0\u202f’'\-‑–][^\W_]+)*", re.UNICODE)
@@ -147,16 +146,7 @@ class LanguageCheck:
 
     @staticmethod
     def inspect_parts(content, sentences, schema):
-        decoded = load_json_response(content, "Proofreading response is not valid JSON")
-        if not isinstance(decoded, dict) or set(decoded) != {"sentences"} or not isinstance(decoded["sentences"], list):
-            raise InvalidLLMResponse("Proofreading JSON does not match its schema")
-        rows = {}
-        expected = {s.sentence_id for s in sentences}
-        for row in decoded["sentences"]:
-            identifier = row.get("sentence_id") if isinstance(row, dict) else None
-            if type(identifier) is not int or identifier not in expected or identifier in rows:
-                raise InvalidLLMResponse("Proofreading duplicated or invented sentence IDs")
-            rows[identifier] = row
+        rows = read_sentence_rows(content, sentences, "Proofreading")
         validator = Draft202012Validator(schema["properties"]["sentences"]["items"])
         issues, valid_ids, invalid = [], [], []
         for sentence in sentences:
@@ -173,13 +163,6 @@ class LanguageCheck:
                 invalid.append((sentence, str(error)))
         return issues, valid_ids, invalid
 
-    @classmethod
-    def inspect(cls, content, sentences, schema):
-        issues, _, invalid = cls.inspect_parts(content, sentences, schema)
-        if invalid:
-            raise InvalidLLMResponse(invalid[0][1])
-        return issues
-
     async def check(self, text):
         sentences = split_sentences(text)
         info = await self.client.model_info()
@@ -189,14 +172,23 @@ class LanguageCheck:
         issues, calls, warnings, unchecked, checked_ids, validation_errors = [], [], [], [], [], []
         usage = dict(prompt_tokens=0, completion_tokens=0, total_tokens=0)
         costs = []
-        for batch in batches:
+        interrupted = False
+        for index, batch in enumerate(batches):
             pending, feedback = batch, None
             for attempt in range(2):
                 schema = response_schema(len(pending), [s.sentence_id for s in pending])
                 messages = self.messages(text, pending, feedback)
                 if request_token_bound(messages, schema) > budget:
                     raise ContextBudgetError("Full text and proofreading instructions exceed the input budget")
-                completion = await self.client.complete(messages, schema, max_tokens=output)
+                try:
+                    completion = await self.client.complete(messages, schema, max_tokens=output)
+                except (InvalidLLMResponse, OpenRouterError):
+                    if not checked_ids:
+                        raise
+                    unchecked.extend(pending)
+                    unchecked.extend(s for remaining in batches[index+1:] for s in remaining)
+                    interrupted = True
+                    break
                 calls.append(dict(model=completion["model"], response_id=completion["response_id"], attempt=attempt+1,
                                   sentence_ids=[s.sentence_id for s in pending]))
                 for key in usage:
@@ -222,6 +214,8 @@ class LanguageCheck:
                     feedback = [dict(sentence_id=s.sentence_id, problem=problem,
                         instruction="Исправь только это предложение. Используй точный token_id и весь текст words[token_id]. Сохрани цифры и ссылки. Если ошибок нет, верни исходное предложение без правок.")
                         for s, problem in invalid]
+            if interrupted:
+                break
         if not checked_ids:
             raise InvalidLLMResponse("Proofreading could not validate any sentence after a targeted retry: "+validation_errors[-1]["problem"])
         if unchecked:

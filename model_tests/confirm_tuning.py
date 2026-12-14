@@ -15,7 +15,7 @@ import torch
 from sklearn.model_selection import GroupKFold
 from threadpoolctl import threadpool_limits
 
-from src.assesment_conform_of_PP_text_based import AssesmentConformPPtextBased
+from model_tests.text_candidates import ExperimentalTextAssessment
 from .benchmark_utils import metrics
 from .compare_social_metrics import evaluate,normalized_mse
 from .compare_text_models import write_json
@@ -51,12 +51,12 @@ class NestedTextSelection:
             for train,validation in splitter.split(indices,groups=self.groups[indices]):
                 a,b=indices[train],indices[validation]
                 assert not set(self.groups[a]) & set(self.groups[b])
-                model=AssesmentConformPPtextBased(seed=42,num_threads=4,**parameters)
+                model=ExperimentalTextAssessment(seed=42,num_threads=4,**parameters)
                 model.train_features(self.features[a],self.labels[a])
                 errors.append(metrics(self.labels[b],model.model.predict(self.features[b]))['mse'])
             results[name]=dict(mean=float(np.mean(errors)),folds=errors)
         chosen=min(results,key=lambda name:results[name]['mean'])
-        model=AssesmentConformPPtextBased(seed=42,num_threads=4,**TEXT_CONFIGS[chosen])
+        model=ExperimentalTextAssessment(seed=42,num_threads=4,**TEXT_CONFIGS[chosen])
         model.train_features(self.features[indices],self.labels[indices])
         record=dict(training_indices=indices.tolist(),chosen=chosen,cv=results)
         joblib.dump(model,model_path,compress=3)

@@ -73,18 +73,34 @@ class TextEmbedder:
         return chunks
 
     def _encode(self, prefix: str, text: str) -> list[float]:
-        chunks = self._chunks(prefix, text)
+        return self._encode_many(prefix, [text], batch_size=8)[0]
+
+    def _encode_many(self, prefix: str, texts, *, batch_size: int) -> list[list[float]]:
+        documents = [self._chunks(prefix, text) for text in texts]
+        if not documents:
+            return []
         encoded = self.model.encode(
-            chunks, normalize_embeddings=True, convert_to_numpy=True, batch_size=8
+            [chunk for document in documents for chunk in document],
+            normalize_embeddings=True, convert_to_numpy=True, batch_size=batch_size,
         )
-        mean = [
-            math.fsum(float(vector[index]) for vector in encoded) / len(encoded)
-            for index in range(EMBEDDING_DIMENSIONS)
-        ]
-        return normalize_vector(mean)
+        result, start = [], 0
+        for chunks in documents:
+            end = start + len(chunks)
+            vectors = encoded[start:end]
+            mean = [
+                math.fsum(float(vector[index]) for vector in vectors) / len(chunks)
+                for index in range(EMBEDDING_DIMENSIONS)
+            ]
+            result.append(normalize_vector(mean))
+            start = end
+        return result
 
     def embed_document(self, text: str) -> list[float]:
         return self._encode(SETTINGS.document_prefix, text)
+
+    def embed_documents(self, texts, *, batch_size: int = 32) -> list[list[float]]:
+        """Encode a batch of documents while averaging each document's own chunks."""
+        return self._encode_many(SETTINGS.document_prefix, texts, batch_size=batch_size)
 
     def embed_query(self, text: str) -> list[float]:
         return self._encode(SETTINGS.query_prefix, text)

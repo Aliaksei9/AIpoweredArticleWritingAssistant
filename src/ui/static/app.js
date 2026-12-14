@@ -1,6 +1,7 @@
 import { ReviewState, highlightSegments } from "/static/editor_state.mjs";
 import { LanguageUI } from "/static/language_ui.js";
 import { forecastInput, forecastCaption, publicationCaption } from "/static/forecast_context.mjs";
+import { BackgroundJob } from "/static/background_job.mjs";
 
 const $ = id => document.getElementById(id);
 const editor = $("editor"), state = new ReviewState();
@@ -9,10 +10,10 @@ const DRAFT_KEY = "publication-editor-draft-v1";
 const sample = "Короче говоря, студия представила обновление игры с 3 новыми картами. Это обновление, как бы, можно бесплатно попробовать всем игрокам. Ну и ещё разработчики, значит, исправили ошибки сетевого режима.";
 const aspects = { clarity: "Ясность", structure: "Структура", engagement: "Вовлечение", style: "Стиль", grammar: "Грамматика" };
 let workspace = null, prediction = null, predictionKey = null, evaluating = false, predictionRequest = 0;
-let correctionState = "idle", correctionText = "", correctionSequence = 0, jobId = null;
+let correctionState = "idle", correctionText = "";
 let correctionWarnings = [];
 let saveTimer, toastTimer, requestAbort, draftSettings = {};
-let pendingCreation = null, cancellation = Promise.resolve();
+const correctionJob = new BackgroundJob(api, "/api/corrections");
 
 function el(tag, className, text) {
   const node = document.createElement(tag);
@@ -161,17 +162,10 @@ function renderSuggestions() {
 }
 function renderAll() { renderCounts(); renderHighlight(); renderSuggestions(); renderPrediction(); renderButtons(); language.render(); }
 
-async function cancelCorrection() {
-  correctionSequence++;
+function cancelCorrection() {
   correctionWarnings = [];
-  const active = jobId, creation = pendingCreation; jobId = null; pendingCreation = null;
   if (correctionState === "loading") correctionState = "idle";
-  cancellation = cancellation.then(async () => {
-    let identifier = active;
-    if (creation) { try { identifier = (await creation).id; } catch { return; } }
-    if (identifier) { try { await api(`/api/corrections/${identifier}`, { method: "DELETE" }); } catch { /* Ignore late results locally. */ } }
-  });
-  return cancellation;
+  return correctionJob.cancel();
 }
 function invalidateText(text, manual = true) {
   language.invalidate();
@@ -198,39 +192,25 @@ async function evaluate() {
 }
 async function getCorrections() {
   if (!state.text.trim()) return;
-  await cancelCorrection();
-  const sequence = ++correctionSequence, key = correctionSignature();
-  state.invalidate({ language: false }); correctionState = "loading"; renderAll();
-  try {
-    const creation = api("/api/corrections", { method: "POST", body: { text: state.text, topic: topic() } });
-    pendingCreation = creation;
-    const job = await creation;
-    if (pendingCreation === creation) pendingCreation = null;
-    if (sequence !== correctionSequence || key !== correctionSignature()) {
-      void api(`/api/corrections/${job.id}`, { method: "DELETE" }).catch(() => {}); return;
-    }
-    jobId = job.id;
-    while (sequence === correctionSequence && key === correctionSignature()) {
-      await new Promise(resolve => setTimeout(resolve, 1000));
-      if (sequence !== correctionSequence) return;
-      const current = await api(`/api/corrections/${job.id}`);
-      if (sequence !== correctionSequence || key !== correctionSignature()) return;
+  const key = correctionSignature();
+  correctionWarnings = [];
+  state.clearRecommendations(); correctionState = "loading"; renderAll();
+  await correctionJob.start({ text: state.text, topic: topic() }, {
+    current: () => key === correctionSignature(),
+    update: current => {
       correctionWarnings = current.warnings || [];
       renderCorrectionWarnings();
-      if (current.status === "succeeded") {
-        if (current.result.offset_unit !== "utf16") throw new Error("Неизвестный формат позиций предложений.");
-        correctionWarnings = current.result.warnings || correctionWarnings;
-        state.load(current.result.cards); correctionState = "ready"; jobId = null; renderAll(); scrollToActive();
-        toast(`Рекомендаций к предложениям: ${state.pending.length}`); return;
-      }
+    },
+    done: current => {
       if (current.status === "failed") throw new Error(current.error || "Не удалось получить рекомендации.");
-      if (current.status === "cancelled") { correctionState = "idle"; jobId = null; renderAll(); return; }
-    }
-  } catch (error) {
-    if (sequence === correctionSequence && key === correctionSignature()) {
-      correctionState = "error"; correctionText = error.message; jobId = null; renderAll();
-    }
-  }
+      if (current.status === "cancelled") { correctionState = "idle"; renderAll(); return; }
+      if (current.result.offset_unit !== "utf16") throw new Error("Неизвестный формат позиций предложений.");
+      correctionWarnings = current.result.warnings || correctionWarnings;
+      state.load(current.result.cards); correctionState = "ready"; renderAll(); scrollToActive();
+      toast(`Рекомендаций к предложениям: ${state.pending.length}`);
+    },
+    fail: error => { correctionState = "error"; correctionText = error.message; renderAll(); },
+  });
 }
 function applyCard(action, id) {
   try {
@@ -318,12 +298,12 @@ function renderPublicationTime() { $("publication-display").textContent = public
 $("published-at").addEventListener("input", () => { renderPublicationTime(); renderPrediction(); saveDraft(); });
 $("topic").addEventListener("change", () => {
   const hadCards = state.cards.length || correctionState === "loading";
-  void cancelCorrection(); state.invalidate({ language: false }); correctionState = hadCards ? "stale" : "idle";
+  void cancelCorrection(); state.clearRecommendations(); correctionState = hadCards ? "stale" : "idle";
   renderAll(); saveDraft();
 });
 $("evaluate").addEventListener("click", evaluate);
 $("get-corrections").addEventListener("click", getCorrections);
-$("cancel-corrections").addEventListener("click", async () => { await cancelCorrection(); correctionState = "idle"; renderAll(); });
+$("cancel-corrections").addEventListener("click", () => { void cancelCorrection(); renderAll(); });
 $("undo-edit").addEventListener("click", undoReview);
 $("insert-example").addEventListener("click", () => { if (!state.text.trim()) { invalidateText(sample, false); editor.focus(); } });
 $("dismiss-notice").addEventListener("click", () => { $("notice").hidden = true; });

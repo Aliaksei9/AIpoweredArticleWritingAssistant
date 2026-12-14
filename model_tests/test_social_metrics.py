@@ -3,15 +3,15 @@
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import patch
+import joblib
 
 import numpy as np
-from sklearn.tree import DecisionTreeRegressor
 from sklearn.exceptions import NotFittedError
 
 from src.social_metrics_prediction import SocialMetricsPredictor, ResourceInfo
 from src.social_metrics_prediction.dataset import metric_dataset_from_rows
-from src.social_metrics_prediction.features import MetricFeatureEncoder
+from src.social_metrics_prediction.features import METRICS, MetricFeatureEncoder
+from src.database.embedding_config import EMBEDDING_DIMENSIONS
 from src.social_metrics_prediction.training import cross_fitted_scores
 from src.social_metrics_prediction.resources import resolve_resource
 from src.assesment_conform_of_PP_text_based import AssesmentConformPPtextBased
@@ -25,24 +25,28 @@ class SocialMetricsTests(unittest.TestCase):
                      source="TG", audience=100000, score=float(i-5)) for i in range(10)]
 
     def test_prediction_round_trip_and_audience_scaling(self):
-        rows = self.rows()
-        targets = np.asarray([[1000*(i+1), 10*(i+1), i] for i in range(10)])
-        with patch.object(SocialMetricsPredictor, "_new_estimator",
-                          lambda self, i: DecisionTreeRegressor(random_state=i)):
-            model = SocialMetricsPredictor(feature_mode='legacy').fit(rows, targets)
+        rows = [dict(row, published_at="2026-11-01T12:00:00Z", horizon_days=7.) for row in self.rows()]
+        vectors = np.eye(EMBEDDING_DIMENSIONS, dtype=np.float32)[:len(rows)]
+        targets = np.tile([1000, 10, 0], (len(rows), 1))
+        ids = list(map(str, range(len(rows))))
+        model = SocialMetricsPredictor().fit(rows, targets, document_embeddings=vectors, groups=ids,
+                                              article_ids=ids, snapshots=[])
         model.set_resources([ResourceInfo("resource", "Канал", 100000)])
-        np.testing.assert_array_equal(model.predict_rows(rows), targets)
-        value = model.predict("Кино", -5, "Канал", "Telegram")
-        self.assertEqual(value.to_dict(), dict(views=1000, reactions=10, comments=0))
+        context = dict(document_embedding=vectors[0], published_at=rows[0]['published_at'])
+        value = model.predict("Кино", -5, "Канал", "Telegram", **context)
+        self.assertEqual(value.to_dict(), dict(zip(METRICS, targets[0])))
         doubled = ResourceInfo("resource", "Канал", 200000)
-        # Numeric audience can affect a real estimator; this tree splits on score,
-        # so the inverse rate transformation is isolated here.
-        self.assertEqual(model.predict("Кино", -5, doubled).views, 2000)
+        self.assertEqual(model.predict("Кино", -5, doubled, **context).views, 2000)
         with TemporaryDirectory() as directory:
             path = Path(directory) / "model.joblib"
             model.save(path)
             restored = SocialMetricsPredictor.load(path)
-            self.assertEqual(value, restored.predict("Кино", -5, "resource"))
+            self.assertEqual(value, restored.predict("Кино", -5, "resource", **context))
+            payload = joblib.load(path)
+            payload["feature_version"] = "topic-resource-source-onehot-score-audience-v1"
+            joblib.dump(payload, path)
+            with self.assertRaisesRegex(ValueError, "feature version"):
+                SocialMetricsPredictor.load(path)
 
     def test_training_vocabulary_and_invalid_inputs(self):
         rows = self.rows()
@@ -56,9 +60,10 @@ class SocialMetricsTests(unittest.TestCase):
             with self.subTest(changes=changes), self.assertRaises(ValueError):
                 encoder.transform([dict(rows[0], **changes)])
         with self.assertRaises(NotFittedError):
-            SocialMetricsPredictor(feature_mode='legacy').predict_rows(rows)
+            SocialMetricsPredictor().predict_rows(rows)
         with self.assertRaises(ValueError):
-            SocialMetricsPredictor(feature_mode='legacy').fit(rows, np.full((10, 3), -1))
+            SocialMetricsPredictor().fit(rows, np.full((10, 3), -1), document_embeddings=[],
+                                         groups=[], article_ids=[], snapshots=[])
         with self.assertRaises(ValueError):
             resolve_resource([ResourceInfo("a", "same", 1), ResourceInfo("b", "same", 2)], "same", "TG")
 
@@ -89,8 +94,9 @@ class SocialMetricsTests(unittest.TestCase):
     def test_metric_labels_are_not_copied_into_prediction_inputs(self):
         rows = [dict(article_id=str(i), text=f"Статья {i}", topic="Игры", views=10000,
             reactions=80, comments=5, audience=100000, score=0.0, source="TG",
+            published_at="2026-11-01T12:00:00Z", collected_at="2026-11-05T12:00:00Z",
             resource_id="resource", embedding=[1]+[0]*383, embedding_model=MODEL_NAME) for i in range(3)]
-        dataset = metric_dataset_from_rows(rows, [],feature_mode='legacy')
+        dataset = metric_dataset_from_rows(rows, [])
         self.assertNotIn("score", dataset.rows[0])
         inputs = dataset.inputs([0, 1], [2.5, -3])
         self.assertEqual(inputs[0]["score"], 2.5)

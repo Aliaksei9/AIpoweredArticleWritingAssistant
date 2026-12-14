@@ -86,9 +86,11 @@ class UnifiedMetricHead:
         return np.rint(np.maximum(0,base+self.strength*(raw-base)))[:,self.metric]
 
 
-def fit_heads(rows,counts,vectors,groups,*,configuration=None):
+def fit_heads(rows,counts,vectors,groups,*,configuration=None,growth_history=None):
     from .unified_features import UnifiedFeatureEncoder
-    encoder=UnifiedFeatureEncoder().fit(rows,vectors);features=encoder.transform(rows,vectors)
+    if growth_history is not None and configuration is None:
+        raise ValueError('Choose a fixed model configuration or tune histories separately inside each fold')
+    encoder=UnifiedFeatureEncoder(growth_history).fit(rows,vectors);features=encoder.transform(rows,vectors)
     if configuration is None:
         # Fit the encoder afresh inside each tuning fold as well.
         predictions={}

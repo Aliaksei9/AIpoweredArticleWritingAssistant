@@ -41,7 +41,7 @@ class Fake:
     def embed_query(self,text):return [1.]+[0.]*767
 encoder=TextTopicEncoder(embedder=Fake())
 features=encoder.transform(['a','b','c','d'],['t']*4)
-model=AssesmentConformPPtextBased(encoder=encoder,epochs=1,num_threads=1).train_features(features,[-1,0,1,2])
+model=AssesmentConformPPtextBased(encoder=encoder,num_threads=1).train_features(features,[-1,0,1,2])
 with tempfile.TemporaryDirectory() as folder:
     path=Path(folder)/'model.joblib';model.save(path)
     restored=AssesmentConformPPtextBased.load(path)

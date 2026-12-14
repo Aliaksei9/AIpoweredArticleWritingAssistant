@@ -3,6 +3,9 @@
 from dataclasses import dataclass
 from razdel import sentenize
 
+from .errors import InvalidLLMResponse
+from .json_response import load_json_response
+
 
 @dataclass(frozen=True)
 class Sentence:
@@ -36,3 +39,17 @@ def assemble_rewrite(text: str, sentences: list[dict]) -> str:
         cursor = sentence["end"]
     pieces.append(text[cursor:])
     return "".join(pieces)
+
+
+def read_sentence_rows(content, sentences, label):
+    decoded = load_json_response(content, f"{label} response is not valid JSON")
+    if not isinstance(decoded, dict) or set(decoded) != {"sentences"} or not isinstance(decoded["sentences"], list):
+        raise InvalidLLMResponse(f"{label} JSON does not match its schema")
+    expected = {sentence.sentence_id for sentence in sentences}
+    rows = {}
+    for row in decoded["sentences"]:
+        identifier = row.get("sentence_id") if isinstance(row, dict) else None
+        if type(identifier) is not int or identifier not in expected or identifier in rows:
+            raise InvalidLLMResponse(f"{label} duplicated or invented sentence IDs")
+        rows[identifier] = row
+    return rows

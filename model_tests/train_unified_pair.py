@@ -9,6 +9,7 @@ import torch
 from threadpoolctl import threadpool_limits
 
 from src.assesment_conform_of_PP_text_based import AssesmentConformPPtextBased
+from model_tests.social_metric_candidates import fit_shared_predictor
 from src.social_metrics_prediction import SocialMetricsPredictor
 from src.social_metrics_prediction.training import cross_fitted_scores,train_text_head
 from .compare_text_models import write_json
@@ -22,10 +23,10 @@ def main(args):
     torch.set_num_threads(4)
     with threadpool_limits(limits=4):
         scores,audit=cross_fitted_scores(x,labels,groups,folds=3,seed=47,on_progress=print,
-            factory=lambda:AssesmentConformPPtextBased(strategy='additive_ensemble',num_threads=4))
+            factory=AssesmentConformPPtextBased)
         inputs=[dict(row,score=float(score)) for row,score in zip(rows,scores)]
-        social=SocialMetricsPredictor().fit(inputs,data['counts'],document_embeddings=x[:,:x.shape[1]//2],groups=groups)
-        social.set_resources(data['resources']);text=train_text_head(data['encoder'],x,labels,strategy='additive_ensemble')
+        social=fit_shared_predictor(inputs,data['counts'],document_embeddings=x[:,:x.shape[1]//2],groups=groups)
+        social.set_resources(data['resources']);text=train_text_head(data['encoder'],x,labels)
     args.output.mkdir(parents=True,exist_ok=True)
     text.metadata.update(one_row_per_article=True,purpose='production candidate trained on all unique latest articles')
     text.save(args.output/'text.joblib')

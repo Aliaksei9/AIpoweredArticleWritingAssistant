@@ -54,7 +54,55 @@ async def update(args, registry):
         args.resources, options, args.report, resources_file=args.resources_file)
 
 
+async def snapshots(args, registry):
+    from .collection_service import read_resources
+    from .connection import connect_database
+    from .metric_snapshots import ArticleMetricSnapshotTable
+    from .resources.telegram.metric_snapshots import collect_snapshots
+
+    resources_file = args.resources_file
+    if not args.resources and resources_file is None:
+        resources_file = Path(__file__).parent / "channels" / "channels.txt"
+    addresses = read_resources(registry.select("TG")[0], args.resources, resources_file)
+    if args.output is not None:
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        with args.output.open("a", encoding="utf-8", buffering=1) as stream:
+            async def store(row):
+                stream.write(json.dumps(row, ensure_ascii=False) + "\n")
+
+            totals = await collect_snapshots(addresses, ages=args.hours, tolerance=args.tolerance,
+                                             limit=args.limit, store=store)
+    else:
+        dsn = require_env("DATABASE_URL")
+        await initialize_database(dsn, recalculate_scores=False)
+        async with await connect_database(dsn) as conn:
+            table = ArticleMetricSnapshotTable(conn)
+            totals = await collect_snapshots(addresses, ages=args.hours, tolerance=args.tolerance,
+                                             limit=args.limit, store=table.add)
+    print(json.dumps(totals), flush=True)
+    if 'retry_after_seconds' in totals:
+        raise ValueError(f"Snapshot collection paused by Telegram. Retry after {totals['retry_after_seconds']} seconds.")
+    if not totals["channels"]:
+        raise ValueError("No channel completed")
+    if totals['failed_channels']:
+        raise ValueError(f"Snapshot collection incomplete: {totals['failed_channels']} channel(s) failed.")
+
+
+async def load_snapshots(args, registry):
+    from .connection import connect_database
+    from .metric_snapshots import ArticleMetricSnapshotTable, read_snapshot_file
+
+    dsn = require_env('DATABASE_URL')
+    rows = read_snapshot_file(args.input)
+    await initialize_database(dsn, recalculate_scores=False)
+    async with await connect_database(dsn) as conn:
+        await ArticleMetricSnapshotTable(conn).add_many(rows)
+    print(f'Imported {len(rows)} snapshot records', flush=True)
+
+
 def parse_args(argv=None, *, registry: SourceRegistry | None = None) -> argparse.Namespace:
+    from .resources.telegram.metric_snapshots import DAILY_AGES_HOURS, DAILY_TOLERANCE_HOURS
+
     registry = registry if registry is not None else build_registry()
     parser = argparse.ArgumentParser(description="Initialize or fill the PostgreSQL database")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -77,6 +125,17 @@ def parse_args(argv=None, *, registry: SourceRegistry | None = None) -> argparse
     command.add_argument("--max-age-days", type=float, default=MAX_ARTICLE_AGE_DAYS,
                          help="Exclusive maximum age in days; older stored posts are deleted (default: %(default)s)")
     command.add_argument("--report", type=Path, help="Save an update report as JSON")
+    command = commands.add_parser("collect-snapshots", help="Collect Telegram counter history at specified ages")
+    command.set_defaults(handler=snapshots)
+    command.add_argument("resources", nargs="*")
+    command.add_argument("--resources-file", type=Path)
+    command.add_argument("--hours", nargs="+", type=float, default=DAILY_AGES_HOURS)
+    command.add_argument("--tolerance", type=float, default=DAILY_TOLERANCE_HOURS, help="Maximum deviation in hours")
+    command.add_argument("--limit", type=int, default=DEFAULT_LIMIT, help="Maximum readings per age and channel")
+    command.add_argument("--output", type=Path, help="Append to a JSON Lines file instead of PostgreSQL")
+    command = commands.add_parser('import-snapshots', help='Import a previously collected snapshot file')
+    command.set_defaults(handler=load_snapshots)
+    command.add_argument('input', type=Path)
     return parser.parse_args(argv)
 
 

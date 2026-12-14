@@ -1,3 +1,5 @@
+name: velesai-experiment
+
 services:
   db:
     image: pgvector/pgvector:0.8.7-pg16
@@ -6,7 +8,7 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:-coursework}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-coursework}
     ports:
-      - "${POSTGRES_PORT:-5433}:5432"
+      - "${POSTGRES_PORT:-5434}:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
       - ./src/database/schema.sql:/docker-entrypoint-initdb.d/001-schema.sql:ro

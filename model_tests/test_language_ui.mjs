@@ -10,7 +10,7 @@ function setup({ partial }) {
     return nodes.get(id);
   } };
   const ui = Object.create(LanguageUI.prototype);
-  Object.assign(ui, { state: { text: "Тест.", languagePending: [], issues: [] }, enabled: true, status: "ready",
+  Object.assign(ui, { state: { text: "Тест.", languagePending: [], issues: [] }, status: "ready",
     partial, message: "Проверка выполнена частично: не удалось проверить предложение 2.", renderPopup() {} });
   return { ui, nodes };
 }

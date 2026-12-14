@@ -1,20 +1,30 @@
 """Alternative text regressors used only for experiments and historical artifacts."""
 
-from pathlib import Path
-
 import numpy as np
+from sklearn.base import BaseEstimator
 from sklearn.ensemble import HistGradientBoostingRegressor, RandomForestRegressor
+from sklearn.exceptions import NotFittedError
 from sklearn.utils.validation import check_is_fitted
 
-from src.assesment_conform_of_PP_text_based.assessment import AssesmentConformPPtextBased
+from src.assesment_conform_of_PP_text_based.assessment import AssesmentConformPPtextBased, load_text_artifact
 from src.assesment_conform_of_PP_text_based.features import FEATURE_DIMENSIONS, TextTopicEncoder
-from src.assesment_conform_of_PP_text_based.model_classes import NeuralNetworkModel
+from src.assesment_conform_of_PP_text_based.neural_network import TorchMLPRegressor
 
 
-class PopularityRegressor:
+class PopularityRegressor(BaseEstimator):
     """Common score contract for experimental regressors with unbounded outputs."""
 
     name: str
+
+    def get_params(self):
+        return self.estimator.get_params()
+
+    def __sklearn_is_fitted__(self):
+        try:
+            check_is_fitted(self.estimator)
+        except NotFittedError:
+            return False
+        return True
 
     def _features(self, features) -> np.ndarray:
         array = np.asarray(features, dtype=np.float32)
@@ -81,8 +91,24 @@ class CatBoostModel(PopularityRegressor):
 
 
 
+class StandaloneMLPModel(TorchMLPRegressor):
+    """Single-network baseline for research comparisons."""
+
+    name = "neural_network"
+    strategy = "standard"
+
+    def __init__(self, hidden_layers=(256, 128), dropout=0.5, epochs=60,
+                 batch_size=128, learning_rate=0.0005, weight_decay=0.1,
+                 seed=42, num_threads=4):
+        super().__init__(
+            hidden_layers=hidden_layers, dropout=dropout, epochs=epochs,
+            batch_size=batch_size, learning_rate=learning_rate, weight_decay=weight_decay,
+            seed=seed, num_threads=num_threads,
+        )
+
+
 MODEL_CLASSES = {model.name: model for model in
-                 (GradientBoostingModel, RandomForestModel, CatBoostModel, NeuralNetworkModel)}
+                 (GradientBoostingModel, RandomForestModel, CatBoostModel, StandaloneMLPModel)}
 
 class ExperimentalTextAssessment(AssesmentConformPPtextBased):
     def __init__(self, model_name="neural_network", encoder=None, seed=42, **parameters):
@@ -94,17 +120,9 @@ class ExperimentalTextAssessment(AssesmentConformPPtextBased):
 
     @classmethod
     def load(cls, path):
-        # Old reports referenced production class paths before alternatives were moved.
-        from joblib.numpy_pickle import NumpyUnpickler, _validate_fileobject_and_memmap
-        class LegacyUnpickler(NumpyUnpickler):
-            def find_class(self, module, name):
-                if module == "src.assesment_conform_of_PP_text_based.model_classes" and name in {
-                    "GradientBoostingModel", "RandomForestModel", "CatBoostModel"}:
-                    return globals()[name]
-                return super().find_class(module, name)
-        path = Path(path)
-        with path.open("rb") as raw:
-            with _validate_fileobject_and_memmap(raw, str(path), None) as (stream, mmap_mode):
-                payload = LegacyUnpickler(str(path), stream, ensure_native_byte_order=True,
-                                          mmap_mode=mmap_mode).load()
+        legacy_classes = {
+            model.__name__: model
+            for model in (GradientBoostingModel, RandomForestModel, CatBoostModel)
+        }
+        payload = load_text_artifact(path, legacy_classes=legacy_classes)
         return payload["assessment"]

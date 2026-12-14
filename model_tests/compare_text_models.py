@@ -91,7 +91,6 @@ async def run():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path)
     parser.add_argument("--refresh-scores", action="store_true")
-    parser.add_argument("--reembed", action="store_true")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--folds", type=int, default=3)
     parser.add_argument("--test-size", type=float, default=.2)
@@ -131,8 +130,7 @@ async def run():
         torch.set_num_threads(args.threads)
         with threadpool_limits(limits=args.threads):
             started = time.perf_counter()
-            features = encoder.transform(dataset.texts, dataset.topics,
-                                         None if args.reembed else dataset.embeddings)
+            features = encoder.transform(dataset.texts, dataset.topics, dataset.embeddings)
             feature_seconds = time.perf_counter() - started
             raw_sample = test[:min(8, len(test))]
             started = time.perf_counter()
@@ -200,14 +198,14 @@ async def run():
                               test=metrics(dataset.scores[test], predictions[name]), fit_seconds=fit_seconds,
                               batch_prediction=prediction_timing(assessment.model, X_test, args.timing_repeats),
                               single_prediction=prediction_timing(assessment.model, X_test[:1], args.single_repeats),
-                              parameters=assessment.model.estimator.get_params())
+                              parameters=assessment.model.get_params())
                 result["response_time"] = response_timing(
                     lambda i: assessment.assess(dataset.texts[i], dataset.topics[i]), latency_cases)
                 assessment.metadata.update(dataset_fingerprint=dataset.fingerprint,
                                            purpose="evaluation; held-out test excluded")
                 assessment.save(output / "evaluation_models" / f"{name}.joblib")
                 if name == "neural_network":
-                    history = assessment.model.estimator.history_
+                    history = assessment.model.history_
                     write_json(output / "neural_network_history.json", history)
                 report["results"][name] = result
                 write_json(output / "report.json", report)

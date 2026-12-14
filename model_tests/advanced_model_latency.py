@@ -27,7 +27,7 @@ class ResearchEngine:
         self.embedder=embedder;self.detector=detector;self.encoder=encoder
         self.social=SimpleNamespace(resources=catalog);self.text=text;self.heads=heads
 
-    def evaluate(self, text, topic, resource):
+    def evaluate(self, text, topic, resource, published_at=None):
         vector=self.embedder.embed_document(text)
         topic=topic or self.detector.detect_from_embedding(vector)
         features=self.encoder.transform([text],[topic],[vector])

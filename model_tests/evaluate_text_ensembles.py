@@ -10,7 +10,7 @@ import torch
 from sklearn.model_selection import GroupKFold
 from threadpoolctl import threadpool_limits
 
-from src.assesment_conform_of_PP_text_based import AssesmentConformPPtextBased
+from model_tests.text_candidates import ExperimentalTextAssessment
 from src.database.embedding_config import EMBEDDING_SIGNATURE
 from .compare_text_models import write_json
 
@@ -41,7 +41,7 @@ def main():
 
     def fitted(path,indices,config,seed):
         if path.exists():return joblib.load(path)
-        head=AssesmentConformPPtextBased(seed=seed,num_threads=4,**config).train_features(x[indices],y[indices])
+        head=ExperimentalTextAssessment(seed=seed,num_threads=4,**config).train_features(x[indices],y[indices])
         joblib.dump(head,path,compress=3);return head
 
     with threadpool_limits(limits=4):

@@ -85,7 +85,7 @@ async def run_checks(conn, embedder, report, dsn):
     for item, date in zip(excluded, (as_of - timedelta(days=1),
                                     as_of - timedelta(days=2), None,
                                     as_of + timedelta(days=1),
-                                    as_of - timedelta(days=14), as_of - timedelta(days=15))):
+                                    as_of - timedelta(days=7), as_of - timedelta(days=8))):
         item.date = date
     client = FixtureClient(samples + excluded)
     collector = TGdataCollection(conn, client, embedder)
@@ -105,7 +105,7 @@ async def run_checks(conn, embedder, report, dsn):
             excluded_id = article_id_for("TG", TestChannel.id, item.id)
             for table in (collector.texts, collector.sources, collector.vectors, collector.metrics):
                 assert await table.get(excluded_id) is None
-        checks.append("age_filter_rejects_recent_exact_48h_exact_14days_expired_future_and_undated")
+        checks.append("age_filter_rejects_recent_exact_48h_exact_7days_expired_future_and_undated")
         cursor = await conn.execute(
             """SELECT t.id, t.topic, m.popularity_pattern_score AS score,
                       vector_dims(v.embedding) AS dimensions,

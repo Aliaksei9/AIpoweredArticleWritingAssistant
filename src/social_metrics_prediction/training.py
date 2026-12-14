@@ -4,6 +4,10 @@ import numpy as np
 from sklearn.model_selection import GroupKFold
 
 from src.assesment_conform_of_PP_text_based import AssesmentConformPPtextBased
+from src.assesment_conform_of_PP_text_based.dataset import text_group
+from src.database.time_utils import utc_datetime
+from .features import METRICS
+from .forecast_context import FORECAST_HORIZON_DAYS, observation_horizon, validate_horizon
 
 
 def cross_fitted_scores(features, labels, groups, *, folds=3, seed=42, threads=4,
@@ -34,5 +38,34 @@ def cross_fitted_scores(features, labels, groups, *, folds=3, seed=42, threads=4
     return predictions, audit
 
 
-def train_text_head(encoder, features, scores, *, seed=42, threads=4,strategy='standard'):
-    return AssesmentConformPPtextBased(encoder=encoder, seed=seed, num_threads=threads,strategy=strategy).train_features(features, scores)
+def train_text_head(encoder, features, scores, *, seed=42, threads=4):
+    assessment = AssesmentConformPPtextBased(encoder=encoder, seed=seed, num_threads=threads)
+    return assessment.train_features(features, scores)
+
+
+def snapshot_training_targets(rows, counts, article_ids, groups, snapshots):
+    """Prefer the real observation closest to day seven for each input article."""
+    inputs = [dict(row) for row in rows]
+    targets = np.array(counts, copy=True)
+    indices = {str(article): i for i, article in enumerate(article_ids)}
+    changed = set()
+    for snapshot in snapshots:
+        idx = indices.get(str(snapshot['article_id']))
+        if idx is None:
+            continue
+        row = inputs[idx]
+        try:
+            if row.get('published_at') and utc_datetime(row['published_at']) != utc_datetime(snapshot['published_at']):
+                continue
+            age = validate_horizon(observation_horizon(snapshot['published_at'], snapshot['collected_at']))
+        except ValueError:
+            continue
+        if abs(age - FORECAST_HORIZON_DAYS) >= abs(row['horizon_days'] - FORECAST_HORIZON_DAYS):
+            continue
+        group = snapshot.get('group') or text_group(snapshot['text'])
+        if group != groups[idx] or str(snapshot['resource_id']) != row['resource_id']:
+            continue
+        row.update(horizon_days=age, audience=snapshot['audience'])
+        targets[idx] = [snapshot[name] for name in METRICS]
+        changed.add(idx)
+    return inputs, targets, len(changed)

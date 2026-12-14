@@ -62,8 +62,6 @@ def check_bundle(root=ROOT, fixture=DEFAULT_FIXTURE):
     social = SocialMetricsPredictor.load(paths["social_model"])
     if social.metadata.get("text_model_sha256") != manifest["text_model"]["sha256"]:
         raise ValueError("Bundled text/social models are not a compatible pair")
-    if not social.uses_extended_features:
-        raise ValueError("Bundled social model does not use the shared complete inputs")
     if case["topic"] not in text.encoder.topic_embeddings:
         raise ValueError("The fixture topic has no cached embedding in the text model")
     known_resources = set(social.encoder_.categories_.categories_[1])

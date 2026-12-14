@@ -30,7 +30,7 @@ def main(args):
         else:
             scores,audit=cross_fitted_scores(x,data['labels'],groups,folds=3,seed=47,
                 on_progress=lambda line:print(line,flush=True),
-                factory=lambda:AssesmentConformPPtextBased(strategy='additive_ensemble',num_threads=4))
+                factory=AssesmentConformPPtextBased)
             joblib.dump((scores,audit),cache,compress=3)
         if args.scores_only:
             print('Training-only OOF scores prepared',flush=True)

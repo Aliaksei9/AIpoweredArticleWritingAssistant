@@ -10,7 +10,7 @@ import torch
 from sklearn.model_selection import GroupKFold
 from threadpoolctl import threadpool_limits
 
-from src.assesment_conform_of_PP_text_based import AssesmentConformPPtextBased
+from model_tests.text_candidates import ExperimentalTextAssessment
 from src.social_metrics_prediction.training import cross_fitted_scores
 from src.database.embedding_config import EMBEDDING_SIGNATURE
 from .compare_social_metrics import evaluate
@@ -55,15 +55,15 @@ def main():
                 for name,config in TEXT_CONFIGS.items():
                     values=[]
                     for a,b in inner:
-                        head=AssesmentConformPPtextBased(seed=42,num_threads=4,**config)
+                        head=ExperimentalTextAssessment(seed=42,num_threads=4,**config)
                         head.train_features(X[train[a]],labels[train[a]])
                         values.append(float(np.mean((head.model.predict(X[train[b]])-labels[train[b]])**2)))
                     errors[name]=float(np.mean(values))
                     print(f'  text {name}: inner MSE={errors[name]:.4f}',flush=True)
                 chosen=min(errors,key=errors.get);config=TEXT_CONFIGS[chosen]
                 scores,audit=cross_fitted_scores(X[train],labels[train],groups[train],folds=3,
-                    factory=lambda:AssesmentConformPPtextBased(seed=42,num_threads=4,**config))
-                head=AssesmentConformPPtextBased(seed=42,num_threads=4,**config).train_features(X[train],labels[train])
+                    factory=lambda:ExperimentalTextAssessment(seed=42,num_threads=4,**config))
+                head=ExperimentalTextAssessment(seed=42,num_threads=4,**config).train_features(X[train],labels[train])
                 test_scores=head.model.predict(X[test])
                 fit_rows=[dict(rows[i],score=float(s)) for i,s in zip(train,scores)]
                 test_rows=[dict(rows[i],score=float(s)) for i,s in zip(test,test_scores)]

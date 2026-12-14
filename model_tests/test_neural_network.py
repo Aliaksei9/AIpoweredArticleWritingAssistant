@@ -1,10 +1,13 @@
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 import torch
 from sklearn.exceptions import NotFittedError
+from sklearn.utils.validation import check_is_fitted
 
-from src.assesment_conform_of_PP_text_based.model_classes import NeuralNetworkModel
+from src.assesment_conform_of_PP_text_based.ensemble import AdditiveTextRegressor, TextPopularityEnsemble
+from src.assesment_conform_of_PP_text_based import AssesmentConformPPtextBased
 from src.assesment_conform_of_PP_text_based.neural_network import TorchMLPRegressor
 
 
@@ -43,19 +46,35 @@ class NeuralNetworkTests(unittest.TestCase):
 
     def test_untrained_and_invalid_parameters_are_rejected(self):
         with self.assertRaises(NotFittedError):
-            NeuralNetworkModel().predict(self.features)
+            TextPopularityEnsemble().predict(self.features)
         for config in [dict(epochs=0), dict(batch_size=0), dict(dropout=1),
                        dict(hidden_layers=()), dict(hidden_layers=(True,)),
                        dict(num_threads=0), dict(learning_rate=0)]:
             with self.subTest(config=config), self.assertRaises(ValueError):
                 self.make_estimator(**config).fit(self.features, self.scores)
 
-    def test_direct_and_named_model_have_the_same_selected_defaults(self):
-        direct = TorchMLPRegressor().get_params()
-        named = NeuralNetworkModel().estimator.get_params()
-        self.assertEqual(direct, named)
-        self.assertEqual((direct["hidden_layers"], direct["dropout"], direct["epochs"]),
-                         ((256, 128), 0.5, 60))
+    def test_assessment_uses_the_ensemble_directly_and_rejects_the_old_selector(self):
+        assessment = AssesmentConformPPtextBased(seed=17, num_threads=2)
+        self.assertIsInstance(assessment.model, TextPopularityEnsemble)
+        self.assertEqual(assessment.model.get_params(), {"seed": 17, "num_threads": 2})
+        with self.assertRaises(TypeError):
+            AssesmentConformPPtextBased(strategy="standard")
+
+    def test_failed_ensemble_fit_preserves_fitted_state(self):
+        ensemble = TextPopularityEnsemble()
+        with patch.object(AdditiveTextRegressor, "fit"), patch.object(
+            TorchMLPRegressor, "fit", side_effect=RuntimeError("MLP training failed")
+        ):
+            with self.assertRaisesRegex(RuntimeError, "MLP training failed"):
+                ensemble.fit(self.features, self.scores)
+            with self.assertRaises(NotFittedError):
+                check_is_fitted(ensemble)
+
+            old_components = [object(), object(), object()]
+            ensemble.components_ = old_components
+            with self.assertRaisesRegex(RuntimeError, "MLP training failed"):
+                ensemble.fit(self.features, self.scores)
+            self.assertIs(ensemble.components_, old_components)
 
     def test_estimator_checks_input_contract_and_allows_empty_prediction_batches(self):
         estimator = self.make_estimator()
@@ -64,7 +83,15 @@ class NeuralNetworkTests(unittest.TestCase):
                                  (self.features, self.scores[:-1])):
             with self.subTest(shape=np.shape(features)), self.assertRaises(ValueError):
                 estimator.fit(features, scores)
+            with self.assertRaises(NotFittedError):
+                check_is_fitted(estimator)
+            with self.assertRaises(NotFittedError):
+                estimator.predict(self.features)
         estimator.fit(self.features, self.scores)
+        predictions = estimator.predict(self.features)
+        with self.assertRaises(ValueError):
+            estimator.fit(self.features[:, :10], self.scores)
+        np.testing.assert_array_equal(estimator.predict(self.features), predictions)
         self.assertEqual(estimator.predict(np.empty((0, 768))).shape, (0,))
         with self.assertRaises(ValueError):
             estimator.predict(self.features[:, :10])

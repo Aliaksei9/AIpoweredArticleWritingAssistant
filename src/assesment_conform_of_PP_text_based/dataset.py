@@ -13,6 +13,7 @@ from src.database.connection import connect_database
 from src.database.model_embedding import MODEL_NAME, IncompatibleEmbeddingError
 from src.database.embedding_config import EMBEDDING_SIGNATURE
 from src.database.table_classes import ArticleTextTable
+from src.database.training_window import training_bounds, training_window_report
 
 
 def text_group(text: str) -> str:
@@ -80,7 +81,12 @@ def dataset_from_rows(rows: list[dict]) -> TrainingDataset:
     )
 
 
-async def load_training_dataset(dsn: str) -> TrainingDataset:
+async def load_training_dataset(dsn: str, *, training_as_of=None) -> TrainingDataset:
+    _, as_of = training_bounds(training_as_of)
     async with await connect_database(dsn) as conn:
-        rows = await ArticleTextTable(conn).list_training_data()
-    return dataset_from_rows(rows)
+        rows = await ArticleTextTable(conn).list_training_data(training_as_of=as_of)
+    if not rows:
+        raise ValueError('No current articles in the training publication window. Collect recent posts first.')
+    dataset = dataset_from_rows(rows)
+    dataset.report.update(training_window_report(as_of))
+    return dataset

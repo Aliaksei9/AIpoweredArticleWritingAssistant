@@ -37,7 +37,7 @@ class FixedModelTests(unittest.TestCase):
             TextTopicEncoder("another/model")
 
     def test_artifact_cannot_select_a_foreign_model_even_with_matching_header(self):
-        model = AssesmentConformPPtextBased(epochs=1)
+        model = AssesmentConformPPtextBased(num_threads=1)
         model.train_features(np.ones((4, 768)), [-1, 0, 1, 2])
         with TemporaryDirectory() as directory:
             path = Path(directory) / "model.joblib"

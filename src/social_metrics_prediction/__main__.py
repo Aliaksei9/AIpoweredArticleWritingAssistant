@@ -2,6 +2,8 @@
 
 import argparse
 import asyncio
+from contextlib import contextmanager
+from dataclasses import asdict
 import hashlib
 import json
 import os
@@ -13,24 +15,32 @@ import torch
 from dotenv import load_dotenv
 from threadpoolctl import threadpool_limits
 
-from src.database.connection import connect_database
-from src.database.table_classes import ResourceTable
-from src.assesment_conform_of_PP_text_based import AssesmentConformPPtextBased, TextTopicEncoder
+from src.database.connection import initialize_database
+from src.model_artifacts import write_artifact
+from src.assesment_conform_of_PP_text_based import TextTopicEncoder
 
 from .dataset import load_metric_dataset
+from .model_pair import load_paired_text, save_model_pair
 from .predictor import SocialMetricsPredictor
-from .resources import ResourceInfo
-from .training import cross_fitted_scores, train_text_head
+from .resources import database_resources, merge_resource_catalog
+from .features import METRICS
+from .forecast_context import forecast_context
+from .training import cross_fitted_scores, snapshot_training_targets, train_text_head
 
 
 def progress(message):
     print(message, flush=True)
 
 
-async def database_resources(dsn):
-    async with await connect_database(dsn) as conn:
-        rows = await ResourceTable(conn).list_prediction_resources()
-    return [ResourceInfo.from_database(r) for r in rows if r["reader_count"] and r["reader_count"] > 0]
+@contextmanager
+def compute_threads(count):
+    previous = torch.get_num_threads()
+    try:
+        torch.set_num_threads(count)
+        with threadpool_limits(limits=count):
+            yield
+    finally:
+        torch.set_num_threads(previous)
 
 
 async def run():
@@ -40,107 +50,102 @@ async def run():
     commands = parser.add_subparsers(dest="command", required=True)
     train = commands.add_parser("train")
     train.add_argument("--output", type=Path, default=Path("artifacts/social_metrics/model.joblib"))
-    train.add_argument("--text-model-file", type=Path, default=Path("artifacts/text_models/neural_network.joblib"))
+    train.add_argument("--text-model-file", type=Path, help="Also export the standalone text model to this file")
     train.add_argument("--folds", type=int, default=3)
     train.add_argument("--seed", type=int, default=42)
     train.add_argument("--threads", type=int, default=4)
-    train.add_argument('--feature-mode',choices=['unified','legacy'],default='unified')
-    train.add_argument('--text-strategy',choices=['additive_ensemble','standard'],default='additive_ensemble')
     predict = commands.add_parser("predict")
     predict.add_argument("--model-file", type=Path, default=Path("artifacts/social_metrics/model.joblib"))
-    predict.add_argument("--text-model-file", type=Path, default=Path("artifacts/text_models/neural_network.joblib"))
     predict.add_argument("--topic", required=True)
     predict.add_argument("--resource", required=True, help="Resource UUID or exact database name")
     predict.add_argument("--source", default="TG")
     predict.add_argument("--offline-resources", action="store_true", help="Use audience snapshot from model artifact")
     predict.add_argument('--published-at',help='Planned publication timestamp with timezone')
-    score = predict.add_mutually_exclusive_group(required=True)
-    score.add_argument("--score", type=float)
-    score.add_argument("--text-file", type=Path)
+    predict.add_argument("--text-file", type=Path, required=True)
     commands.add_parser("resources")
     args = parser.parse_args()
     dsn = os.getenv("DATABASE_URL")
-    if args.command == "resources":
-        if not dsn:
-            parser.error("Set DATABASE_URL in .env")
-        from dataclasses import asdict
-        print(json.dumps([asdict(r) for r in await database_resources(dsn)], ensure_ascii=False, indent=2))
-        return
-    if args.command == "predict":
-        model = SocialMetricsPredictor.load(args.model_file)
-        if not args.offline_resources:
-            if not dsn:
-                parser.error("Set DATABASE_URL or use --offline-resources")
-            model.set_resources(await database_resources(dsn))
-        popularity_score = args.score
-        document_embedding=None
-        if model.uses_extended_features and args.text_file is None:
-            parser.error('This model requires --text-file as well as publication context')
-        if popularity_score is None:
-            text_model = AssesmentConformPPtextBased.load(args.text_model_file)
-            expected = model.metadata.get("text_model_sha256")
-            if expected and hashlib.sha256(args.text_model_file.read_bytes()).hexdigest() != expected:
-                parser.error("Text model differs from training bundle; retrain module 4 with this text model")
-            with threadpool_limits(limits=4):
-                previous_threads = torch.get_num_threads()
-                try:
-                    torch.set_num_threads(4)
-                    body=args.text_file.read_text(encoding='utf-8-sig')
-                    document_embedding=text_model.encoder.embedder.embed_document(body)
-                    popularity_score=float(text_model.model.predict(text_model.encoder.transform([body],[args.topic],[document_embedding]))[0])
-                finally:
-                    torch.set_num_threads(previous_threads)
-        from .forecast_context import forecast_context
-        context=forecast_context(args.published_at)
-        prediction = model.predict(args.topic, popularity_score, args.resource, args.source,
-            document_embedding=document_embedding,published_at=context['published_at'])
-        print(json.dumps(dict(topic=args.topic, resource=args.resource, source=args.source,
-                              popularity_score=popularity_score,forecast=dict(context,
-                                  horizon_modelled=model.uses_extended_features,
-                                  horizon_sensitive_metrics=model.horizon_metrics_for(args.resource,args.source)),
-                              **prediction.to_dict()), ensure_ascii=False))
-        return
-    if not dsn:
+    offline = args.command == "predict" and args.offline_resources
+    if not dsn and not offline:
         parser.error("Set DATABASE_URL in .env")
+    if args.command == "resources":
+        resources = await database_resources(dsn)
+        print(json.dumps([asdict(r) for r in resources], ensure_ascii=False, indent=2))
+    elif args.command == "predict":
+        try:
+            await predict_counts(args, dsn)
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
+    else:
+        await train_models(args, dsn, parser)
+
+
+async def predict_counts(args, dsn):
+    social_model = SocialMetricsPredictor.load(args.model_file)
+    if not args.offline_resources:
+        current_resources = await database_resources(dsn)
+        catalog = merge_resource_catalog(current_resources, social_model.resources)
+        social_model.set_resources(catalog)
+    text_model = load_paired_text(social_model)
+    body = args.text_file.read_text(encoding="utf-8-sig")
+    context = forecast_context(args.published_at)
+    with compute_threads(4):
+        vector = text_model.encoder.embedder.embed_document(body)
+        features = text_model.encoder.transform([body], [args.topic], [vector])
+        score = float(text_model.model.predict(features)[0])
+        prediction = social_model.predict(args.topic, score, args.resource, args.source,
+                                          document_embedding=vector, published_at=context["published_at"])
+    print(json.dumps(dict(topic=args.topic, resource=args.resource, source=args.source,
+                          popularity_score=score, forecast=dict(context, horizon_modelled=True,
+                          horizon_sensitive_metrics=list(METRICS)), **prediction.to_dict()), ensure_ascii=False))
+
+
+async def train_models(args, dsn, parser):
     if args.folds < 2 or args.threads < 1:
         parser.error("At least two folds and positive threads required")
-    if args.output.resolve() == args.text_model_file.resolve():
-        parser.error("The two model artifact paths must differ")
-    dataset = await load_metric_dataset(dsn,feature_mode=args.feature_mode)
-    progress(f"Training on {len(dataset.scores)} articles / {len(dataset.resources)} resources")
+    manifest_path = args.output.with_suffix(".training.json")
+    if args.text_model_file is not None and args.text_model_file.resolve() in {args.output.resolve(), manifest_path.resolve()}:
+        parser.error("The bundle, text export and training report require distinct paths")
+    await initialize_database(dsn, recalculate_scores=False)
     encoder = TextTopicEncoder()
-    previous_threads = torch.get_num_threads()
-    try:
-        torch.set_num_threads(args.threads)
-        with threadpool_limits(limits=args.threads):
-            features = encoder.transform(dataset.text.texts, dataset.text.topics, dataset.text.embeddings)
-            scores, audit = cross_fitted_scores(features, dataset.scores, dataset.groups,
-                folds=args.folds, seed=args.seed, threads=args.threads, on_progress=progress,
-                factory=lambda:AssesmentConformPPtextBased(seed=args.seed,num_threads=args.threads,strategy=args.text_strategy))
-            inputs = dataset.inputs(np.arange(len(scores)), scores)
-            model = SocialMetricsPredictor(args.seed,args.threads,feature_mode=args.feature_mode).fit(inputs,dataset.counts,
-                document_embeddings=features[:,:features.shape[1]//2] if args.feature_mode=='unified' else None,
-                groups=dataset.groups)
-            model.set_resources(dataset.resources)
-            progress("Training the final text neural network on all rows")
-            text_model = train_text_head(encoder, features, dataset.scores, seed=args.seed, threads=args.threads,strategy=args.text_strategy)
-            text_model.metadata.update(dataset=dataset.text.report,
-                dataset_fingerprint=dataset.text.fingerprint, purpose="production; all labeled rows")
-            text_model.save(args.text_model_file)
-            model.metadata.update(dataset=dataset.text.report, dataset_fingerprint=dataset.fingerprint,
-                crossfit_folds=args.folds, purpose="production; all labeled rows",
-                text_strategy=args.text_strategy,text_training_rows=len(dataset.scores),
-                text_model_sha256=hashlib.sha256(args.text_model_file.read_bytes()).hexdigest())
-            model.save(args.output)
-            manifest = dict(dataset_fingerprint=dataset.fingerprint, metadata=model.metadata,
-                text_model=str(args.text_model_file.resolve()), social_model=str(args.output.resolve()),
-                social_model_sha256=hashlib.sha256(args.output.read_bytes()).hexdigest(),
-                article_ids=dataset.text.article_ids, crossfit=audit, out_of_fold_scores=scores.tolist())
-            args.output.with_suffix(".training.json").write_text(
-                json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
-            progress(f"Saved {args.output} and {args.text_model_file}")
-    finally:
-        torch.set_num_threads(previous_threads)
+    with compute_threads(args.threads):
+        try:
+            dataset = await load_metric_dataset(dsn, encoder=encoder)
+        except ValueError as error:
+            parser.error(str(error))
+        snapshots = dataset.training_snapshots
+        if len(set(dataset.groups)) < args.folds:
+            parser.error(f'The training window needs at least {args.folds} distinct texts for cross-fitting')
+        progress(f"Training on {len(dataset.scores)} articles / {len(dataset.resources)} resources")
+        features = encoder.transform(dataset.text.texts, dataset.text.topics, dataset.text.embeddings)
+        scores, audit = cross_fitted_scores(features, dataset.scores, dataset.groups,
+            folds=args.folds, seed=args.seed, threads=args.threads, on_progress=progress)
+        inputs = dataset.inputs(np.arange(len(scores)), scores)
+        inputs, targets, replacements = snapshot_training_targets(
+            inputs, dataset.counts, dataset.text.article_ids, dataset.groups, snapshots)
+        progress(f'Using a more suitable recorded age for {replacements} social metric targets')
+        model = SocialMetricsPredictor().fit(
+            inputs, targets, document_embeddings=features[:, :features.shape[1] // 2],
+            groups=dataset.groups, snapshots=snapshots, article_ids=dataset.text.article_ids)
+        model.set_resources(dataset.resources)
+        progress("Training the final text neural network on all rows")
+        text_model = train_text_head(encoder, features, dataset.scores, seed=args.seed, threads=args.threads)
+        text_model.metadata.update(dataset=dataset.text.report,
+            dataset_fingerprint=dataset.text.fingerprint, purpose="production; all labeled rows")
+        model.metadata.update(dataset=dataset.text.report, dataset_fingerprint=dataset.fingerprint,
+            crossfit_folds=args.folds, purpose="production; all labeled rows",
+            text_strategy=text_model.model.strategy, text_training_rows=len(dataset.scores))
+        save_model_pair(model, text_model, destination=args.output, text_export=args.text_model_file)
+        manifest = dict(dataset_fingerprint=dataset.fingerprint, metadata=model.metadata,
+            text_model=str(args.text_model_file.resolve()) if args.text_model_file else None,
+            text_model_embedded=True, social_model=str(args.output.resolve()),
+            social_model_sha256=hashlib.sha256(args.output.read_bytes()).hexdigest(),
+            article_ids=dataset.text.article_ids, crossfit=audit, out_of_fold_scores=scores.tolist())
+        write_artifact(manifest_path, lambda path: path.write_text(
+            json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8"))
+        progress(f"Saved model pair to {args.output}")
+        if args.text_model_file is not None:
+            progress(f"Exported text model to {args.text_model_file}")
 
 
 if __name__ == "__main__":

@@ -2,6 +2,15 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { ReviewState, highlightSegments } from "../src/ui/static/editor_state.mjs";
 
+test("a completed check retains the undo history of editorial changes", () => {
+  const state = new ReviewState("Первый вариант.");
+  state.load([{ id: 1, start: 0, end: state.text.length, original: state.text, rewrite: "Второй вариант." }]);
+  state.accept("1");
+  state.loadLanguage([]);
+  assert.equal(state.undo(), true);
+  assert.equal(state.text, "Первый вариант.");
+});
+
 function setup() {
   const text = "🎮 Я незнаю почему он опаздал. Ещё текст.";
   const state = new ReviewState(text), end = text.indexOf(". ") + 1;

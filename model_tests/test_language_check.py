@@ -37,6 +37,21 @@ class FakeClient:
 
 
 class LanguageCheckTests(unittest.IsolatedAsyncioTestCase):
+    async def test_provider_failure_on_a_later_batch_preserves_checked_sentences(self):
+        from src.text_correction.errors import OpenRouterError
+
+        class FailingClient(FakeClient):
+            async def complete(self, messages, schema, *, max_tokens):
+                if self.requests:
+                    raise OpenRouterError('rate limited', 429)
+                return await super().complete(messages, schema, max_tokens=max_tokens)
+
+        result = await LanguageCheck(FailingClient([[row()]]), batch_size=1).check(TEXT + ' Ещё одно предложение.')
+        self.assertTrue(result['issues'])
+        self.assertEqual([item['sentence_id'] for item in result['unchecked_sentences']], [2, 3])
+        self.assertEqual(result['context']['checked_sentence_count'], 1)
+        self.assertIn('частично', ' '.join(result['warnings']))
+
     def test_overlap_uses_atomic_punctuation_edits_and_true_source_words(self):
         source = split_sentences(TEXT)[0]
         issues = inspect_sentence(source, row())

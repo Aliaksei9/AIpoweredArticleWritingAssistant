@@ -48,7 +48,7 @@ def run(args):
     from src.social_metrics_prediction import SocialMetricsPredictor
     try:
         snapshot=SocialMetricsPredictor.load('artifacts/social_metrics/model.joblib')
-        previous_configuration=snapshot.metadata.get('selection',{}).get('configuration') if snapshot.feature_mode=='unified' else None
+        previous_configuration=snapshot.metadata.get('selection',{}).get('configuration')
     except (FileNotFoundError,ModuleNotFoundError,ValueError):previous_configuration=None
     torch.set_num_threads(4)
     with threadpool_limits(limits=4):
@@ -57,8 +57,8 @@ def run(args):
             if (path/'predictions.npz').exists():
                 d=np.load(path/'predictions.npz');prediction[b]=d['predicted'];baseline[b]=d['baseline'];old[b]=d['old'];text[b]=d['text'];hits[b]+=1;continue
             scores,audit=cross_fitted_scores(x[a],labels[a],groups[a],folds=3,seed=47,on_progress=lambda s:print(f'fold {fold}: {s}',flush=True),
-                factory=lambda:AssesmentConformPPtextBased(strategy='additive_ensemble',num_threads=4))
-            nn=train_text_head(data['encoder'],x[a],labels[a],strategy='additive_ensemble');text[b]=nn.model.predict(x[b])
+                factory=AssesmentConformPPtextBased)
+            nn=train_text_head(data['encoder'],x[a],labels[a]);text[b]=nn.model.predict(x[b])
             fitting=[dict(rows[i],score=float(score)) for i,score in zip(a,scores)]
             validation=[dict(rows[i],score=float(score)) for i,score in zip(b,text[b])]
             encoder,heads,selection=fit_heads(fitting,y[a],x[a,:x.shape[1]//2],groups[a])

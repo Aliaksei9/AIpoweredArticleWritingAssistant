@@ -68,7 +68,7 @@ async def main():
     screening = json.loads(args.screening.read_text(encoding="utf-8"))
     qualified = {r["username"].lower(): r for r in screening["channels"] if r["qualifies"]}
     originals = [line.partition("#")[0].strip().lstrip("@").lower()
-                 for line in (root / "src/database/channels.txt").read_text(encoding="utf-8").splitlines()
+                 for line in (root / "src/database/channels/channels.txt").read_text(encoding="utf-8").splitlines()
                  if line.partition("#")[0].strip()]
     names = [n for n in originals if n in qualified]
     names += sorted((n for n in qualified if n not in names), key=lambda n: -qualified[n].get("estimated_window_posts",0))

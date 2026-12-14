@@ -255,8 +255,41 @@ class TextCorrectionTests(unittest.IsolatedAsyncioTestCase):
         invented["sentences"][0]["recommendations"][0]["reference_article_ids"] = ["not-in-context"]
         variants += [json.dumps(v) for v in [missing, changed, invented]]
         for content in variants:
-            with self.subTest(content=content), self.assertRaises(InvalidLLMResponse):
-                analysis._validate(content, batch, {"1"})
+            with self.subTest(content=content):
+                try:
+                    _, invalid = analysis._inspect(content, batch, {"1"})
+                except InvalidLLMResponse:
+                    continue
+                self.assertTrue(invalid)
+
+    async def test_failed_repair_preserves_the_valid_sentences(self):
+        class PartialLLM(FakeLLM):
+            async def complete(self, messages, schema, max_tokens):
+                result = await super().complete(messages, schema, max_tokens)
+                sentences = json.loads(result['content'])['sentences']
+                result['content'] = (json.dumps({'sentences': sentences[:1]}) if len(self.calls) == 1 else 'invalid JSON')
+                return result
+
+        text = 'Первое предложение. Второе предложение.'
+        result = await LLManalysis(PartialLLM()).analyze(text, [], topic='Кино')
+        self.assertEqual([row['sentence_id'] for row in result['sentences']], [1])
+        self.assertEqual(result['unchecked_sentence_ids'], [2])
+        self.assertIn('частично', ' '.join(result['context']['warnings']))
+        self.assertEqual(result['rewritten_text'], text)
+
+    async def test_provider_failure_on_a_later_batch_preserves_ready_recommendations(self):
+        from src.text_correction.errors import OpenRouterError
+
+        class FailingLLM(FakeLLM):
+            async def complete(self, messages, schema, max_tokens):
+                if self.calls:
+                    raise OpenRouterError('rate limited', 429)
+                return await super().complete(messages, schema, max_tokens)
+
+        result = await LLManalysis(FailingLLM(), batch_size=1).analyze(
+            'Первое предложение. Второе предложение. Третье предложение.', [], topic='Кино')
+        self.assertEqual([row['sentence_id'] for row in result['sentences']], [1])
+        self.assertEqual(result['unchecked_sentence_ids'], [2, 3])
 
     async def test_db_query_filters_score_similarity_and_excluded_article_before_limit(self):
         cursor = SimpleNamespace(fetchall=AsyncMock(return_value=[]), fetchone=AsyncMock(return_value=None))

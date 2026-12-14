@@ -206,7 +206,6 @@ def create_report(directory,previous):
             '.\\.venv312\\Scripts\\python.exe -m model_tests.collect_fresh_confirmation --directory model_tests/results/new_tuning --target 1500',
             '.\\.venv312\\Scripts\\python.exe -m model_tests.confirm_fresh_tuning --directory model_tests/results/new_tuning',
             '.\\.venv312\\Scripts\\python.exe -m model_tests.benchmark_tuned_latency --directory model_tests/results/new_tuning --fresh',
-            '.\\.venv312\\Scripts\\python.exe -m model_tests.build_tuned_pair --directory model_tests/results/new_tuning --output artifacts/new_candidate',
             '```','',
             'Методика разделения выбора и оценки: [документация scikit-learn](https://scikit-learn.org/stable/auto_examples/model_selection/plot_nested_cross_validation_iris.html).','']
     document='\n'.join(lines).replace('## Первичный подбор и его ограничения\n\n## Протокол',

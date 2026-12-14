@@ -1,10 +1,10 @@
 {
-  "packaged_on": "2026-11-12",
-  "purpose": "independent reaction refinement; complete shared inputs; one current article row",
+  "packaged_on": "2026-11-24",
+  "purpose": "Experimental social models with Telegram snapshot growth and fresh training examples",
   "target_formula_version": "log-activity-v3",
   "training": {
     "text_rows": 11740,
-    "social_rows": 11740,
+    "social_rows": 15110,
     "one_row_per_article": true,
     "resources": 171,
     "sources": [
@@ -22,8 +22,14 @@
       "source",
       "audience",
       "published_at",
-      "horizon_days"
-    ]
+      "horizon_days",
+      "historical_daily_log_growth_views",
+      "historical_daily_log_growth_reactions",
+      "historical_daily_log_growth_comments",
+      "historical_growth_posts"
+    ],
+    "fresh_social_rows": 3370,
+    "growth_history_posts": 391
   },
   "text_model": {
     "path": "artifacts/text_models/neural_network.joblib",
@@ -34,8 +40,8 @@
   },
   "social_model": {
     "path": "artifacts/social_metrics/model.joblib",
-    "sha256": "110b19a3b1ab8ebdd62f362b364c15e5b6f8fc1488b1a65f6a7dba1cc5a43569",
-    "bytes": 73981170,
+    "sha256": "321e674a94342f90ec2f00e5187af5be1f493183c461e264ba3fc6c1e7f36996",
+    "bytes": 92998103,
     "family": "independent_models_shared_inputs",
     "configuration": {
       "views": {
@@ -66,9 +72,14 @@
         "temperature": 0.06
       }
     },
-    "feature_dimensions": 1881
+    "feature_dimensions": 1885,
+    "independent_targets": [
+      "views",
+      "reactions",
+      "comments"
+    ]
   },
-  "evaluation": "docs/experiments/2026-11-12-reactions/README.md",
+  "evaluation": "docs/experiments/2026-11-24-telegram-daily/report.json",
   "validation_environment": {
     "python": "3.12.10",
     "packages": {
@@ -80,13 +91,8 @@
       "catboost": "1.2.10"
     }
   },
-  "gains_to_channel_mean_mse_percent": {
-    "views": 12.660181898995104,
-    "reactions": 1.567597789712627,
-    "comments": 1.9315282134604317
-  },
   "prediction_policy": {
-    "updated_on": "2026-11-13",
+    "updated_on": "2026-11-24",
     "horizon_days": 7,
     "fixed_horizon": true,
     "inputs": [
@@ -96,7 +102,12 @@
       "resource_id",
       "source",
       "audience",
-      "published_at"
+      "published_at",
+      "historical_daily_log_growth_views",
+      "historical_daily_log_growth_reactions",
+      "historical_daily_log_growth_comments",
+      "historical_growth_posts"
     ]
-  }
+  },
+  "base_release_commit": "9e3757f6386cdda257129ade20452ee8aabfbd40"
 }

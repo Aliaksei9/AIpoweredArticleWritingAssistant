@@ -56,6 +56,19 @@ def make_embedder(tokenizer, capacity=12):
 
 
 class EmbeddingTests(unittest.TestCase):
+    def test_batched_documents_keep_their_own_chunk_averages(self):
+        embedder = make_embedder(ExpandingTokenizer())
+
+        def encode(chunks, **kwargs):
+            return [[float(len(chunk)), float(chunk.count("x"))] + [0.0] * (EMBEDDING_DIMENSIONS - 2)
+                    for chunk in chunks]
+
+        embedder.model.encode = encode
+        texts = ["xxxxxxxabcxxxxxxxx", "abcdef", "xxx"]
+        individually = [embedder.embed_document(text) for text in texts]
+        self.assertEqual(embedder.embed_documents(texts), individually)
+        self.assertEqual(embedder.embed_documents([]), [])
+
     def test_retokenized_chunks_fit_and_keep_every_original_token(self):
         text = "xxabcxxxxxdefxxghijklxxx"
         embedder = make_embedder(ExpandingTokenizer())

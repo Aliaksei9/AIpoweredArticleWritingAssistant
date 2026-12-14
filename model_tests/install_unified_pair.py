@@ -20,7 +20,7 @@ def main(args):
     assert report['one_row_per_article'] and report['every_row_tested_once'] and latency['within_ten_seconds']
     assert sha(args.text)==latency['text_sha256'] and sha(args.social)==latency['social_sha256']
     text=AssesmentConformPPtextBased.load(args.text);social=SocialMetricsPredictor.load(args.social)
-    assert social.feature_mode=='unified' and tuple(social.shared_input_fields)==INPUT_FIELDS
+    assert tuple(social.shared_input_fields)==INPUT_FIELDS
     assert social.metadata['text_model_sha256']==sha(args.text)
     assert all(head.model.features.shape[1]==social.shared_encoder_.n_features_in_ if hasattr(head.model,'features') else head.model.model.coef_.shape[1]==social.shared_encoder_.n_features_in_ for head in social.estimators_)
     paths=[root/'artifacts/text_models/neural_network.joblib',root/'artifacts/social_metrics/model.joblib']

@@ -131,8 +131,6 @@ def main():
         '.\\.venv312\\Scripts\\python.exe -m model_tests.tune_history --directory model_tests/results/new_history',
         '.\\.venv312\\Scripts\\python.exe -m model_tests.collect_history_control --directory model_tests/results/new_history',
         '.\\.venv312\\Scripts\\python.exe -m model_tests.confirm_history --directory model_tests/results/new_history',
-        '.\\.venv312\\Scripts\\python.exe -m model_tests.build_history_pair --directory model_tests/results/new_history --output artifacts/new_history',
-        '.\\.venv312\\Scripts\\python.exe -m model_tests.benchmark_history_api --directory model_tests/results/new_history --model-file artifacts/new_history/model.joblib',
         '```','',
         'Время `--as-of` задаёт верхнюю границу новой контрольной публикации как «время минус два дня». '
         'Для следующего исследования нужен другой, ещё не изученный контрольный интервал. '

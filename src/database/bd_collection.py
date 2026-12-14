@@ -11,7 +11,7 @@ from typing import Callable
 
 DEFAULT_LIMIT = 1000
 MIN_ARTICLE_AGE_DAYS = 2
-MAX_ARTICLE_AGE_DAYS = 14
+MAX_ARTICLE_AGE_DAYS = 7
 
 
 def validate_limit(limit: int) -> None:

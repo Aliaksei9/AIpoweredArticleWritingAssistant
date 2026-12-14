@@ -3,7 +3,7 @@ import numpy as np
 from sklearn.preprocessing import StandardScaler
 
 from .features import MetricFeatureEncoder
-from .forecast_context import utc_datetime,validate_horizon,PUBLICATION_TIMEZONE
+from .forecast_context import LEGACY_MAX_HORIZON_DAYS, PUBLICATION_TIMEZONE, utc_datetime, validate_horizon
 from src.database.embedding_config import EMBEDDING_DIMENSIONS,EMBEDDING_SIGNATURE
 
 FEATURE_VERSION='shared-text-topic-resource-score-publication-age-v1'
@@ -22,16 +22,28 @@ def document_vectors(values,length):
 class UnifiedFeatureEncoder:
     input_fields=INPUT_FIELDS
 
+    def __init__(self, growth_history=None, *, include_horizon=True):
+        self.growth_history = growth_history
+        self.include_horizon = include_horizon
+
     def _raw(self,rows,vectors):
         base=self.categories.transform(rows);calendar=[]
         for row in rows:
             date=utc_datetime(row['published_at']).astimezone(PUBLICATION_TIMEZONE)
-            hour=date.hour+date.minute/60.;age=validate_horizon(row['horizon_days'])/14.
-            calendar.append([np.sin(2*np.pi*hour/24),np.cos(2*np.pi*hour/24),
-                np.sin(2*np.pi*date.weekday()/7),np.cos(2*np.pi*date.weekday()/7),age,age**2,age**3])
+            hour=date.hour+date.minute/60.
+            clock = [np.sin(2*np.pi*hour/24),np.cos(2*np.pi*hour/24),
+                     np.sin(2*np.pi*date.weekday()/7),np.cos(2*np.pi*date.weekday()/7)]
+            if getattr(self, 'include_horizon', True):
+                age = validate_horizon(row['horizon_days'], max_days=LEGACY_MAX_HORIZON_DAYS) / LEGACY_MAX_HORIZON_DAYS
+                clock.extend((age, age**2, age**3))
+            calendar.append(clock)
         calendar=np.asarray(calendar)
         interaction=(base[:,:-2,None]*calendar[:,None,:]).reshape(len(rows),-1)
-        return np.column_stack([base,calendar,interaction,vectors])
+        context = [base, calendar, interaction]
+        history = getattr(self, 'growth_history', None)
+        if history is not None:
+            context.append(history.transform(rows))
+        return np.column_stack([*context, vectors])
 
     def fit(self,rows,vectors):
         self.categories=MetricFeatureEncoder().fit(rows)

@@ -11,7 +11,7 @@ from sklearn.model_selection import GroupKFold
 from threadpoolctl import threadpool_limits
 import torch
 
-from src.assesment_conform_of_PP_text_based import AssesmentConformPPtextBased
+from model_tests.text_candidates import ExperimentalTextAssessment
 from src.database.embedding_config import EMBEDDING_SIGNATURE
 from .advanced_text_networks import AdvancedTextRegressor,CONFIGURATIONS,TextPredictorBundle
 from .compare_text_models import write_json
@@ -36,7 +36,7 @@ def fitted_model(path, x, y, indices, configuration, corpus_hash, seed=42, refer
         if saved['fingerprint']!=expected:raise ValueError('Cached model provenance mismatch: '+str(path))
         return saved['model']
     if reference:
-        model=AssesmentConformPPtextBased(seed=seed,num_threads=4,**configuration).train_features(x[indices],y[indices])
+        model=ExperimentalTextAssessment(seed=seed,num_threads=4,**configuration).train_features(x[indices],y[indices])
     else:model=AdvancedTextRegressor(configuration,seed=seed,threads=4).fit(x[indices],y[indices])
     path.parent.mkdir(parents=True,exist_ok=True)
     joblib.dump(dict(fingerprint=expected,model=model),path,compress=3)

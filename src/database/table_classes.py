@@ -15,6 +15,7 @@ from .vector_utils import validate_vector
 from .model_embedding import IncompatibleEmbeddingError
 from .embedding_config import EMBEDDING_SIGNATURE as MODEL_NAME
 from .bd_collection import validate_limit
+from .training_window import training_bounds
 
 
 Row = dict[str, Any]
@@ -51,6 +52,7 @@ class ResourceTable:
         cursor = await self.conn.execute(
             """SELECT DISTINCT r.id, r.name, r.reader_count, s.source
                FROM resource r JOIN article_sources s ON s.resource_id = r.id
+               WHERE r.reader_count > 0
                ORDER BY r.id, s.source"""
         )
         return await cursor.fetchall()
@@ -104,13 +106,23 @@ class ArticleTextTable:
         )
         return cursor.rowcount
 
-    async def list_training_data(self, *, include_resource_metadata: bool = False) -> list[Row]:
+    async def list_training_data(self, *, include_resource_metadata: bool = False,
+                                 training_as_of: datetime | None = None) -> list[Row]:
         """One consistent read of text, topic, label and optional cached vector.
 
         Metrics are returned only for checking label freshness, never as model
         features. NULL labels are retained for the caller's exclusion report.
         """
-        await ArticleVectorTable(self.conn).ensure_compatible()
+        if training_as_of is None:
+            await ArticleVectorTable(self.conn).ensure_compatible()
+            age_filter, parameters = "", ()
+        else:
+            # The training dataset validates the provenance of the vectors it actually uses.
+            # Foreign vectors on expired posts must not block the fresh training set.
+            start, end = training_bounds(training_as_of)
+            age_filter = """WHERE t.published_at BETWEEN %s AND %s
+                              AND (m.collected_at IS NULL OR m.collected_at BETWEEN t.published_at AND %s)"""
+            parameters = (start, end, end)
         resource_columns = ", s.source, r.name AS resource_name, r.reader_count" if include_resource_metadata else ""
         resource_join = "LEFT JOIN resource r ON r.id = s.resource_id" if include_resource_metadata else ""
         cursor = await self.conn.execute(
@@ -123,7 +135,8 @@ class ArticleTextTable:
                LEFT JOIN article_sources s ON s.article_id = t.id
                LEFT JOIN article_vectors v ON v.article_id = t.id
                {resource_join}
-               ORDER BY t.id"""
+               {age_filter}
+               ORDER BY t.id""", parameters,
         )
         rows = await cursor.fetchall()
         for row in rows:

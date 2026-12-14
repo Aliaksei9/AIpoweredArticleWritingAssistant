@@ -73,6 +73,7 @@ class TGdataCollection(BDdataCollection):
         """Remove expired articles, then add posts and refresh existing data."""
         result = CollectionResult(details={
             "scanned_messages": 0, "skipped_incomplete_metrics": 0, "skipped_unembeddable_text": 0,
+            "skipped_stale_reads": 0,
         })
         self._result = result
         if limit is not None:
@@ -141,22 +142,24 @@ class TGdataCollection(BDdataCollection):
                 continue
 
             article_id = article_id_for("TG", channel.id, message.id)
-            previous = await self.texts.get(article_id)
-            text_changed = previous is None or previous["text"] != body
-            stored_vector = None if text_changed else await self.vectors.get(article_id)
-            needs_vector = stored_vector is None or stored_vector.get("embedding_model") != MODEL_NAME
-            try:
-                embedding = (
-                    await asyncio.to_thread(self.embedder.embed_document, body)
-                    if needs_vector
-                    else stored_vector["embedding"]
-                )
-            except EmptyTextError:
-                result.details["skipped_unembeddable_text"] += 1
-                continue
-            topic = await asyncio.to_thread(self.topic_detector.detect_from_embedding, embedding)
-
             async with self.conn.transaction():
+                # Serialize updates to the same post, including its first insert.
+                await self.conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (str(article_id),))
+                previous = await self.texts.get(article_id, for_update=True)
+                recorded = await self.metrics.get(article_id) if previous is not None else None
+                if recorded and recorded['collected_at'] is not None and self.utc(recorded['collected_at']) > collected_at:
+                    result.details['skipped_stale_reads'] += 1
+                    continue
+                text_changed = previous is None or previous["text"] != body
+                stored_vector = None if text_changed else await self.vectors.get(article_id)
+                needs_vector = stored_vector is None or stored_vector.get("embedding_model") != MODEL_NAME
+                try:
+                    embedding = (await asyncio.to_thread(self.embedder.embed_document, body)
+                                 if needs_vector else stored_vector["embedding"])
+                except EmptyTextError:
+                    result.details["skipped_unembeddable_text"] += 1
+                    continue
+                topic = await asyncio.to_thread(self.topic_detector.detect_from_embedding, embedding)
                 if text_changed:
                     await self.texts.upsert(article_id, topic, body, published_at)
                 elif previous["topic"] != topic:

@@ -15,7 +15,7 @@ import torch
 from sklearn.model_selection import GroupKFold
 from threadpoolctl import threadpool_limits
 
-from src.assesment_conform_of_PP_text_based import AssesmentConformPPtextBased
+from model_tests.text_candidates import ExperimentalTextAssessment
 from .benchmark_utils import metrics
 from .compare_social_metrics import normalized_mse
 from .compare_text_models import write_json
@@ -50,7 +50,7 @@ def main():
             started=time.perf_counter()
             for i,fold in enumerate(splits['cv']):
                 fitting=np.asarray(fold['train_indices']); validation=np.asarray(fold['validation_indices'])
-                model=AssesmentConformPPtextBased(seed=42,num_threads=4,**parameters)
+                model=ExperimentalTextAssessment(seed=42,num_threads=4,**parameters)
                 model.train_features(features[fitting],labels[fitting])
                 errors.append(metrics(labels[validation],model.model.predict(features[validation]))['mse'])
                 keys=[(r['source'],r['resource_id']) for r in inputs['cv'][i]['train']]

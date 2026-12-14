@@ -34,9 +34,10 @@ class TextTopicEncoder:
 
     @staticmethod
     def _nonempty(value: str, name: str) -> str:
-        if not isinstance(value, str) or not value.strip():
+        stripped = value.strip() if isinstance(value, str) else ""
+        if not stripped:
             raise ValueError(f"{name} must be a nonempty string")
-        return value.strip()
+        return stripped
 
     @staticmethod
     def _vector(values) -> np.ndarray:

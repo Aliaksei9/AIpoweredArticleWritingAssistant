@@ -35,6 +35,27 @@ class ResourceInfo:
         return cls(str(row["id"]), row["name"], row["reader_count"], row["source"])
 
 
+async def prediction_resources(conn):
+    from src.database.table_classes import ResourceTable
+
+    rows = await ResourceTable(conn).list_prediction_resources()
+    return [ResourceInfo.from_database(row) for row in rows]
+
+
+async def database_resources(dsn):
+    from src.database.connection import connect_database
+
+    async with await connect_database(dsn) as conn:
+        return await prediction_resources(conn)
+
+
+def merge_resource_catalog(live, saved):
+    catalog = {(r.source, r.id): r for r in live}
+    for resource in saved:
+        catalog.setdefault((resource.source, resource.id), resource)
+    return list(catalog.values())
+
+
 def resolve_resource(resources, identifier, source):
     source = normalize_source(source)
     if isinstance(identifier, ResourceInfo):

@@ -9,6 +9,7 @@ import httpx
 import numpy as np
 from src.assesment_conform_of_PP_metric_based import AssesmentConformPPmetricsBased
 from src.database.embedding_config import EMBEDDING_SIGNATURE,EMBEDDING_DIMENSIONS
+from model_tests.social_metric_candidates import fit_shared_predictor
 from src.social_metrics_prediction import SocialMetricsPredictor,ResourceInfo
 from src.social_metrics_prediction.dataset import metric_dataset_from_rows
 from src.social_metrics_prediction.forecast_context import forecast_context,observation_horizon,validate_horizon
@@ -19,6 +20,21 @@ from src.ui.app import create_app
 
 
 class ContextTests(unittest.TestCase):
+    def test_archive_evaluation_uses_observations_across_the_full_age_range(self):
+        from model_tests.train_full_snapshot_archive import (
+            forecast_rows, summarize_observed_ages,
+        )
+
+        ages = [2., 4., 7.]
+        data = dict(rows=[dict(horizon_days=age, source="TG", resource_id="r") for age in ages],
+                    counts=np.ones((3, 3)))
+        indices = np.arange(3)
+        rows = forecast_rows(data, indices, [0., 0., 0.])
+        self.assertEqual([row["horizon_days"] for row in rows], ages)
+        report = summarize_observed_ages(data, indices, np.ones((3, 3)), np.zeros((3, 3)))
+        self.assertEqual(report["posts"], 3)
+        self.assertEqual([entry["posts"] for entry in report["by_age_days"].values()], [1, 1, 1])
+
     def test_timezone_and_horizon_validation(self):
         value=forecast_context('2026-11-12T15:00:00+03:00')
         self.assertEqual(value['published_at'],'2026-11-12T12:00:00+00:00')
@@ -26,7 +42,7 @@ class ContextTests(unittest.TestCase):
         self.assertEqual(value['horizon_days'],7.)
         self.assertTrue(value['fixed_horizon'])
         with self.assertRaises(ValueError):forecast_context('2026-11-12T12:00:00')
-        for age in (0,15,float('nan'),True):
+        for age in (0,7.01,15,float('nan'),True):
             with self.subTest(age=age),self.assertRaises(ValueError):validate_horizon(age)
 
     def test_dataset_requires_one_current_row_per_article(self):
@@ -51,7 +67,7 @@ class ContextTests(unittest.TestCase):
         config=dict(views=dict(family='ridge',alpha=10.,strength=.5),
                     reactions=dict(family='neighbours',neighbours=3,temperature=1.,quantile=.95,strength=1.),
                     comments=dict(family='ridge',alpha=1000.,strength=.5))
-        model=SocialMetricsPredictor().fit(rows,counts,document_embeddings=vectors,configuration=config)
+        model=fit_shared_predictor(rows,counts,document_embeddings=vectors,configuration=config)
         model.set_resources([ResourceInfo('r','Канал',1000)])
         return model,rows,vectors
 
@@ -91,7 +107,6 @@ class ContextTests(unittest.TestCase):
         with TemporaryDirectory() as folder:
             path=Path(folder)/'model.joblib';model.save(path);loaded=SocialMetricsPredictor.load(path)
             np.testing.assert_array_equal(model.predict_rows(rows,document_embeddings=vectors),loaded.predict_rows(rows,document_embeddings=vectors))
-            self.assertEqual(loaded.horizon_metrics_for('r'),['views','reactions','comments'])
             self.assertEqual(loaded.metadata['embedding_signature'],EMBEDDING_SIGNATURE)
             with self.assertRaises(ValueError):loaded.predict_rows(rows)
             with self.assertRaises(ValueError):loaded.predict_rows(rows,document_embeddings=np.zeros_like(vectors))
@@ -102,10 +117,10 @@ class ContextTests(unittest.TestCase):
         configuration=model.metadata['selection']['configuration']
         before=model.predict_rows(rows,document_embeddings=vectors)
         changed=counts.copy();changed[:,0]*=1000;changed[:,2]+=10000
-        other=SocialMetricsPredictor().fit(rows,changed,document_embeddings=vectors,configuration=configuration)
+        other=fit_shared_predictor(rows,changed,document_embeddings=vectors,configuration=configuration)
         np.testing.assert_array_equal(before[:,1],other.predict_rows(rows,document_embeddings=vectors)[:,1])
         changed=counts.copy();changed[:,1]*=1000
-        other=SocialMetricsPredictor().fit(rows,changed,document_embeddings=vectors,configuration=configuration)
+        other=fit_shared_predictor(rows,changed,document_embeddings=vectors,configuration=configuration)
         np.testing.assert_array_equal(before[:,[0,2]],other.predict_rows(rows,document_embeddings=vectors)[:,[0,2]])
 
     def test_finer_reaction_configuration_keeps_shared_inputs_and_distinct_model(self):
@@ -114,7 +129,7 @@ class ContextTests(unittest.TestCase):
         configuration['reactions']=dict(family='neighbours',same_resource=True,context_weight=.003,
             quantile=.85,neighbours=5,temperature=.06,strength=1.)
         counts=np.asarray([[100+i*20,3+i,i%3] for i in range(len(rows))])
-        refined=SocialMetricsPredictor().fit(rows,counts,document_embeddings=vectors,configuration=configuration)
+        refined=fit_shared_predictor(rows,counts,document_embeddings=vectors,configuration=configuration)
         self.assertEqual(len({id(head.model) for head in refined.estimators_}),3)
         self.assertEqual(tuple(refined.shared_input_fields),INPUT_FIELDS)
         expected=model.predict_rows(rows,document_embeddings=vectors)
@@ -136,7 +151,7 @@ class ForecastAPITests(unittest.IsolatedAsyncioTestCase):
         self.resource=ResourceInfo('r','Канал',1000)
         owner=self
         class Engine:
-            social=SimpleNamespace(uses_extended_features=True,horizon_sensitive_metrics=['views','reactions','comments'],resources=[owner.resource])
+            social=SimpleNamespace(resources=[owner.resource])
             detector=SimpleNamespace(topics=[SimpleNamespace(name='Игры')])
             def evaluate(self,text,topic,resource,published_at):
                 owner.received=published_at

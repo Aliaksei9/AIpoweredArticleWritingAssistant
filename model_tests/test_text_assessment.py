@@ -12,9 +12,9 @@ from sklearn.metrics import mean_squared_error
 from threadpoolctl import threadpool_limits
 
 from src.assesment_conform_of_PP_text_based import AssesmentConformPPtextBased, TextTopicEncoder
+from src.assesment_conform_of_PP_text_based.ensemble import TextPopularityEnsemble
 from src.database.model_embedding import MODEL_NAME
 from src.assesment_conform_of_PP_text_based.dataset import dataset_from_rows, text_group
-from src.assesment_conform_of_PP_text_based.model_classes import NeuralNetworkModel
 from model_tests.data_split import split_dataset
 from model_tests.text_candidates import ExperimentalTextAssessment
 
@@ -75,6 +75,9 @@ class TextAssessmentTests(unittest.TestCase):
                     self.assertLess(mean_squared_error(scores, prediction), np.var(scores) / 3)
                     path = Path(directory) / f"{name}.joblib"
                     assessment.save(path)
+                    if name == "neural_network":
+                        with self.assertRaisesRegex(ValueError, "requires an ensemble artifact"):
+                            AssesmentConformPPtextBased.load(path)
                     loaded = ExperimentalTextAssessment.load(path)
                     self.assertIsNone(loaded.encoder._embedder)
                     loaded.encoder._embedder = FakeEmbedder()
@@ -90,7 +93,7 @@ class TextAssessmentTests(unittest.TestCase):
                                           (["article 1"], ["Игры"], [[float("nan")] * 384])]:
             with self.assertRaises(ValueError):
                 encoder.transform(texts, topics, embeddings)
-        model = NeuralNetworkModel(epochs=1)
+        model = TextPopularityEnsemble(num_threads=1)
         with self.assertRaises(NotFittedError):
             model.predict(np.zeros((1, 768)))
         for scores in [[None], [float("nan")], [11], [-11], [10 + 1e-8], [-10 - 1e-8], []]:
@@ -114,7 +117,9 @@ class TextAssessmentTests(unittest.TestCase):
         self.assertAlmostEqual(float(np.linalg.norm(features[0, :384])), 1.0, places=6)
 
     def test_production_model_rejects_a_previous_target_formula(self):
-        model = AssesmentConformPPtextBased(encoder=TextTopicEncoder(embedder=FakeEmbedder()), epochs=1)
+        model = AssesmentConformPPtextBased(
+            encoder=TextTopicEncoder(embedder=FakeEmbedder()), num_threads=1
+        )
         model.train_features(np.ones((4, 768)), [-1, 0, 1, 2])
         with TemporaryDirectory() as folder:
             path = Path(folder) / "model.joblib"
@@ -148,6 +153,9 @@ class TextAssessmentCliTests(unittest.IsolatedAsyncioTestCase):
             paths = list(Path(directory).glob("*.joblib"))
             self.assertEqual([path.name for path in paths], ["neural_network.joblib"])
             loaded = AssesmentConformPPtextBased.load(paths[0])
+            self.assertIsInstance(loaded.model, TextPopularityEnsemble)
+            self.assertEqual(len(loaded.model.components_), 3)
+            self.assertEqual(joblib.load(paths[0])["artifact_version"], 2)
             self.assertEqual(loaded.metadata["training_rows"], 3)
             self.assertEqual(loaded.metadata["dataset_fingerprint"], "test-dataset")
             loaded.encoder._embedder = fake
@@ -162,6 +170,17 @@ class TextAssessmentCliTests(unittest.IsolatedAsyncioTestCase):
                 self.assertRaises(SystemExit) as error:
             await run()
         self.assertEqual(error.exception.code, 2)
+
+    async def test_old_text_strategy_flags_are_rejected(self):
+        from src.assesment_conform_of_PP_text_based.__main__ import run as run_text
+        from src.social_metrics_prediction.__main__ import run as run_social
+
+        for run, flag in ((run_text, "--strategy"), (run_social, "--text-strategy")):
+            with self.subTest(flag=flag):
+                with patch("sys.argv", ["train-model", "train", flag, "standard"]), \
+                        patch("sys.stderr"), self.assertRaises(SystemExit) as error:
+                    await run()
+                self.assertEqual(error.exception.code, 2)
 
 
 class TrainingDatasetTests(unittest.TestCase):

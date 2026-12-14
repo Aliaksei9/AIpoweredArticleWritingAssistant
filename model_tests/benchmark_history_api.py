@@ -54,7 +54,8 @@ async def main():
     report=dict(status='passed' if max(durations)<=10 else 'too_slow',loading_seconds=loading,
         response_time=dict(summarize(durations),max=max(durations)),cases=results,max_response_seconds=10,
         scope='warm local ASGI editor API, E5, automatic topic, module 3/4 and JSON; frozen training resource catalog; no LLM/network/DB',
-        text_model_sha256=hashlib.sha256(settings.path(settings.text_model).read_bytes()).hexdigest(),
+        text_model_sha256=engine.social.metadata.get('text_model_sha256') or
+            hashlib.sha256(settings.path(Path('artifacts/text_models/neural_network.joblib')).read_bytes()).hexdigest(),
         social_model_sha256=hashlib.sha256(settings.path(settings.social_model).read_bytes()).hexdigest())
     write_json(args.directory/'api_latency.json',report)
     print(json.dumps(report),flush=True)

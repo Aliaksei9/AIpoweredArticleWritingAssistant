@@ -57,7 +57,7 @@ class UnusedModel:
 async def run_checks(conn) -> list[str]:
     """Use only an isolated database initialized by main()."""
     as_of = datetime(2026, 10, 22, 12, tzinfo=timezone.utc)
-    cutoff = as_of - timedelta(days=14)
+    cutoff = as_of - timedelta(days=7)
     unused = UnusedModel()
     collector = TGdataCollection(
         conn, EmptyClient(), unused, topic_detector=unused, as_of=as_of

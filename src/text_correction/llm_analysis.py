@@ -6,11 +6,10 @@ from pathlib import Path
 from jsonschema import Draft202012Validator
 
 from .context import AnalysisPlan, PreparedBatch, request_token_bound, sentence_batches
-from .errors import ContextBudgetError, InvalidLLMResponse
-from .sentences import assemble_rewrite, split_sentences
+from .errors import ContextBudgetError, InvalidLLMResponse, OpenRouterError
+from .sentences import assemble_rewrite, read_sentence_rows, split_sentences
 from .search_simillar import normalized_text
 from .factual_anchors import validate_rewrite_anchors
-from .json_response import load_json_response
 
 
 def response_schema(sentence_count):
@@ -105,18 +104,16 @@ class LLManalysis:
 
     @staticmethod
     def _inspect(content, batch, reference_ids):
-        decoded = load_json_response(content, "Language model response is not valid JSON")
-        issues = list(Draft202012Validator(batch.schema).iter_errors(decoded))
-        if issues:
-            raise InvalidLLMResponse("Language model JSON does not match the sentence correction schema")
-        rows = decoded["sentences"]
-        by_id = {row["sentence_id"]: row for row in rows}
-        if len(by_id) != len(rows) or set(by_id) != {s.sentence_id for s in batch.sentences}:
-            raise InvalidLLMResponse("Language model skipped, duplicated or invented sentence IDs")
+        by_id = read_sentence_rows(content, batch.sentences, "Language model")
+        validator = Draft202012Validator(batch.schema['properties']['sentences']['items'])
         results, invalid = [], []
         for sentence in batch.sentences:
-            row = by_id[sentence.sentence_id]
+            row = by_id.get(sentence.sentence_id)
             try:
+                if row is None:
+                    raise InvalidLLMResponse("Language model skipped this sentence ID")
+                if not validator.is_valid(row):
+                    raise InvalidLLMResponse("Sentence fields do not match the correction schema")
                 if not row["rewrite"].strip():
                     raise InvalidLLMResponse("Language model returned an empty rewrite")
                 validate_rewrite_anchors(sentence.original, row["rewrite"])
@@ -132,13 +129,6 @@ class LLManalysis:
             # model echo them can change quotes/whitespace and reject valid edits.
             results.append(dict(row, original=sentence.original, start=sentence.start, end=sentence.end))
         return results, invalid
-
-    @classmethod
-    def _validate(cls, content, batch, reference_ids):
-        results, invalid = cls._inspect(content, batch, reference_ids)
-        if invalid:
-            raise InvalidLLMResponse(invalid[0][1])
-        return results
 
     def _repair_batch(self, plan, invalid):
         sentences = [sentence for sentence, _ in invalid]
@@ -159,7 +149,7 @@ class LLManalysis:
     async def execute(self, plan: AnalysisPlan):
         if plan.model != self.client.config.model:
             raise ValueError("Analysis plan belongs to another model")
-        results, calls = [], []
+        results, calls, unchecked = [], [], []
         usage = {key: 0 for key in ("prompt_tokens", "completion_tokens", "total_tokens")}
         costs, warnings, repairs = [], list(plan.context["warnings"]), 0
 
@@ -179,22 +169,47 @@ class LLManalysis:
             costs.append(cost if isinstance(cost, (int, float)) and cost >= 0 else None)
             return completion
 
-        for batch in plan.batches:
+        for index, batch in enumerate(plan.batches):
             try:
                 completion = await complete(batch, plan.references, "initial")
                 valid, invalid = self._inspect(completion["content"], batch, {r["article_id"] for r in plan.references})
             except InvalidLLMResponse as error:
                 valid, invalid = [], [(sentence, str(error)) for sentence in batch.sentences]
+            except OpenRouterError as error:
+                if not results:
+                    raise
+                unchecked.extend((sentence, str(error)) for remaining in plan.batches[index:]
+                                 for sentence in remaining.sentences)
+                break
             if invalid:
-                repair, references = self._repair_batch(plan, invalid)
                 repairs += 1
-                completion = await complete(repair, references, "repair")
-                valid.extend(self._validate(completion["content"], repair, {r["article_id"] for r in references}))
+                try:
+                    repair, references = self._repair_batch(plan, invalid)
+                    completion = await complete(repair, references, "repair")
+                    repaired, invalid = self._inspect(completion["content"], repair, {r["article_id"] for r in references})
+                    valid.extend(repaired)
+                except (ContextBudgetError, InvalidLLMResponse) as error:
+                    invalid = [(sentence, str(error)) for sentence, _ in invalid]
+                except OpenRouterError as error:
+                    if not (results or valid):
+                        raise
+                    results.extend(valid)
+                    unchecked.extend((sentence, str(error)) for sentence, _ in invalid)
+                    unchecked.extend((sentence, str(error)) for remaining in plan.batches[index+1:]
+                                     for sentence in remaining.sentences)
+                    break
+                unchecked.extend(invalid)
             results.extend(valid)
+        if unchecked:
+            if not results:
+                raise InvalidLLMResponse(unchecked[0][1])
+            identifiers = ", ".join(str(sentence.sentence_id) for sentence, _ in unchecked)
+            warnings.append(f"Проверка выполнена частично. Нет рекомендаций для предложений {identifiers}.")
         results.sort(key=lambda row: row["start"])
         usage["cost"] = sum(costs) if all(c is not None for c in costs) else None
         return dict(topic=plan.topic, model=plan.model, references=plan.references,
             context=dict(plan.context, usage=usage, calls=calls, warnings=warnings, validation_repairs=repairs), sentences=results,
+            unchecked_sentence_ids=[sentence.sentence_id for sentence, _ in unchecked],
             rewritten_text=assemble_rewrite(plan.text, results))
 
     async def analyze(self, text, articles, *, topic):

@@ -1,6 +1,9 @@
 """Candidate model families for module 4; never imported by production code."""
 
 import warnings
+import numpy as np
+
+from src.social_metrics_prediction.features import MetricFeatureEncoder, transform_targets, inverse_targets, validate_counts
 from sklearn.compose import TransformedTargetRegressor
 from sklearn.ensemble import HistGradientBoostingRegressor, RandomForestRegressor
 from sklearn.neural_network import MLPRegressor
@@ -35,29 +38,53 @@ def create_candidate(name, seed=42, threads=4):
     raise ValueError(f"Unknown candidate {name}")
 
 
+def fit_shared_predictor(rows, counts, *, document_embeddings, groups=None, configuration=None, snapshots=None):
+    """Fit the shared-feature reference used to evaluate the metric-specific curves."""
+    from src.social_metrics_prediction.growth_history import ChannelGrowthHistory
+    from src.social_metrics_prediction.unified_models import fit_heads
+    from src.social_metrics_prediction.unified_features import document_vectors
+
+    model = SocialMetricsPredictor()
+    history = ChannelGrowthHistory(snapshots) if snapshots is not None else None
+    model.shared_encoder_, model.estimators_, selection = fit_heads(
+        rows, validate_counts(counts, len(rows)), document_vectors(document_embeddings, len(rows)), groups,
+        configuration=configuration, growth_history=history)
+    model._record_training(rows, selection, history)
+    return model
+
+
 class CandidateSocialMetricsPredictor(SocialMetricsPredictor):
+    """Single-output candidate regressors compared on the original tabular inputs."""
+
     def __init__(self, name, seed=42, threads=4):
-        super().__init__(seed, threads)
-        self.name = name
-
-    def _new_estimator(self, metric_index):
-        return create_candidate(self.name, self.seed + metric_index, self.threads)
-
-    def _fit_estimator(self, estimator, features, targets, weights):
-        if self.name == "neural_network":
-            estimator.fit(features, targets, mlpregressor__sample_weight=weights)
-        else:
-            super()._fit_estimator(estimator, features, targets, weights)
+        super().__init__()
+        self.name, self.seed, self.threads = name, seed, threads
 
     def fit(self, rows, counts):
-        # This candidate intentionally uses a fixed epoch budget; store the
-        # iteration count rather than emitting the expected max_iter warning.
+        self.encoder_ = MetricFeatureEncoder().fit(rows)
+        features = self.encoder_.transform(rows)
+        targets = transform_targets(validate_counts(counts, len(rows)), rows)
+        audience = np.asarray([row['audience'] for row in rows], dtype=float)
+        weights = (audience / audience.max()) ** 2
+        weights /= weights.mean()
+        weight_key = 'mlpregressor__sample_weight' if self.name == 'neural_network' else 'sample_weight'
+        self.estimators_ = []
         with warnings.catch_warnings():
             warnings.filterwarnings("ignore", category=ConvergenceWarning)
-            super().fit(rows, counts)
-        self.metadata["model_family"] = self.name
-        self.metadata.pop("model_configuration", None)
+            for i in range(targets.shape[1]):
+                estimator = create_candidate(self.name, self.seed + i, self.threads)
+                self.estimators_.append(estimator.fit(features, targets[:, i], **{weight_key: weights}))
+        self.metadata.update(model_family=self.name, training_rows=len(rows))
         return self
+
+    def predict_rows(self, rows):
+        features = self.encoder_.transform(rows)
+        predictions = np.column_stack([estimator.predict(features) for estimator in self.estimators_])
+        return inverse_targets(predictions, rows)
+
+    def _feature_version(self):
+        from src.social_metrics_prediction.features import FEATURE_VERSION
+        return FEATURE_VERSION
 
 
 class ResourceMeanBaseline:

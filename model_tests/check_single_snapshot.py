@@ -1,4 +1,4 @@
-"""Real PostgreSQL: repeated collection updates one row and creates no history."""
+"""Real PostgreSQL: repeated collection updates one current row and archives snapshots."""
 import asyncio
 from datetime import datetime,timedelta,timezone
 import json
@@ -15,8 +15,6 @@ class RollbackFixture(Exception):pass
 async def main():
     load_dotenv('.env');now=datetime.now(timezone.utc);article=uuid4();resource=uuid4()
     async with await connect_database(os.environ['DATABASE_URL']) as conn:
-        missing=await (await conn.execute("SELECT to_regclass('public.article_metric_observations') IS NULL AS removed")).fetchone()
-        assert missing['removed']
         before=await (await conn.execute('SELECT count(*) AS n FROM article_metrics')).fetchone()
         try:
             async with conn.transaction():
@@ -31,10 +29,14 @@ async def main():
                 assert row['views']==150 and row['reactions']==8 and row['audience']==1100 and row['collected_at']==now
                 count=await (await conn.execute('SELECT count(*) AS n FROM article_metrics WHERE article_id=%s',(article,))).fetchone()
                 assert count['n']==1
+                history=await (await conn.execute(
+                    'SELECT views FROM article_metric_snapshots WHERE article_id=%s ORDER BY collected_at',
+                    (article,))).fetchall()
+                assert [row['views'] for row in history] == [100, 150]
                 raise RollbackFixture()
         except RollbackFixture:pass
         after=await (await conn.execute('SELECT count(*) AS n FROM article_metrics')).fetchone();assert before==after
-        print(json.dumps(dict(status='passed',one_current_row=True,latest_update_preserved=True,no_history_table=True,test_rolled_back=True)))
+        print(json.dumps(dict(status='passed',one_current_row=True,latest_update_preserved=True,history_archived=True,test_rolled_back=True)))
 
 
 if __name__=='__main__':asyncio.run(main(),loop_factory=asyncio.SelectorEventLoop)

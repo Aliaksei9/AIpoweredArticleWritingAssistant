@@ -22,7 +22,7 @@ class FakeEngine:
         self.detector = SimpleNamespace(topics=[SimpleNamespace(name="Игры"), SimpleNamespace(name="Технологии")])
         self.last_text = None
 
-    def evaluate(self, text, topic, resource):
+    def evaluate(self, text, topic, resource, published_at=None):
         self.last_text = text
         return dict(topic=topic or "Игры", score=2.5, metrics=dict(views=100, reactions=10, comments=1))
 
@@ -68,6 +68,17 @@ class EditorControllerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(workspace["audience_source"], "model_snapshot")
         result = await self.controller.evaluate("Текст.", None, RESOURCE.id, "TG")
         self.assertEqual(result["metrics"]["views"], 100)
+
+    async def test_healthy_database_keeps_archive_only_channels_in_catalog(self):
+        archived = ResourceInfo("archived", "Archive only", 500)
+        self.engine.social.resources.append(archived)
+        workspace = await self.controller.workspace()
+        self.assertTrue(workspace["database_available"])
+        self.assertIn(archived.id, {row["id"] for row in workspace["resources"]})
+        result = await self.controller.evaluate("Текст.", None, archived.id, "TG")
+        self.assertEqual(result["audience_source"], "model_snapshot")
+        result = await self.controller.evaluate("Текст.", None, RESOURCE.id, "TG")
+        self.assertEqual(result["audience_source"], "database")
 
     async def test_proofreading_reuses_one_owned_llm_client(self):
         from src.text_correction import OpenRouterConfig

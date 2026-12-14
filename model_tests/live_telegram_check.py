@@ -18,6 +18,7 @@ from dotenv import load_dotenv
 from telethon import TelegramClient
 from telethon.tl.types import Channel
 
+from src.database.bd_collection import MAX_ARTICLE_AGE_DAYS, MIN_ARTICLE_AGE_DAYS
 from src.database.connection import connect_database, initialize_database
 from src.database.ids_converter import resource_id_for
 from src.database.model_embedding import EMBEDDING_DIMENSIONS, MODEL_NAME, TextEmbedder
@@ -98,7 +99,8 @@ async def main():
         embedder = await asyncio.to_thread(TextEmbedder)
         async with await connect_database(os.environ["DATABASE_URL"]) as conn:
             collector = TGdataCollection(conn, client, embedder)
-            print(f"Collecting {args.resource}: up to {args.limit} text posts aged 2..14 days", flush=True)
+            print(f"Collecting {args.resource}: up to {args.limit} text posts, "
+                  f"age {MIN_ARTICLE_AGE_DAYS}..{MAX_ARTICLE_AGE_DAYS} days", flush=True)
             report["processed_first_run"], resource, first, first_score_ids = await sync_and_check(
                 collector, resource_id, args.resource, args.limit
             )

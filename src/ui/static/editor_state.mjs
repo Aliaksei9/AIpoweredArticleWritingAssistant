@@ -3,8 +3,8 @@ export class ReviewState {
   constructor(text = "") { this.text = text; this.cards = []; this.activeId = null; this.history = []; this.issues = []; this.languageCheck = null; }
   get pending() { return this.cards.filter(card => card.status === "pending"); }
   get active() { return this.pending.find(card => card.id === this.activeId) || null; }
-  invalidate({ language = true } = {}) { this.cards = []; this.activeId = null; this.history = []; if (language) { this.issues = []; this.languageCheck = null; } }
-  manualEdit(text) { this.text = text; this.invalidate(); }
+  clearRecommendations() { this.cards = []; this.activeId = null; }
+  manualEdit(text) { this.text = text; this.clearRecommendations(); this.history = []; this.issues = []; this.languageCheck = null; }
   load(cards) {
     const ordered = cards.map(card => ({ ...structuredClone(card), id: String(card.id), status: "pending" }))
       .sort((a, b) => a.start - b.start);
@@ -17,7 +17,7 @@ export class ReviewState {
       }
       ids.add(card.id); end = card.end;
     }
-    this.cards = ordered; this.activeId = ordered[0]?.id || null; this.history = [];
+    this.cards = ordered; this.activeId = ordered[0]?.id || null;
   }
   select(id) { if (this.pending.some(card => card.id === id)) this.activeId = id; }
   remember() {
@@ -66,7 +66,7 @@ export class ReviewState {
       }
       issue.status = "pending";
     }
-    this.issues = copy; this.history = []; this.languageCheck = null;
+    this.issues = copy; this.languageCheck = null;
     for (const issue of this.issues) issue.rewrite = preview(this.text, issue);
   }
   get languagePending() { return this.issues.filter(issue => issue.status === "pending"); }
@@ -91,7 +91,7 @@ export class ReviewState {
       other.original = this.text.slice(other.start, other.end); other.rewrite = preview(this.text, other);
     }
     // Whole-sentence editorial rewrites belong to the old document version.
-    this.cards = []; this.activeId = null;
+    this.clearRecommendations();
   }
   rejectLanguage(id) {
     const issue = this.languagePending.find(item => item.id === id);

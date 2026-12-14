@@ -29,10 +29,10 @@
 
 Тематика в таблице — заметка о канале, а не готовая метка каждой статьи. Статьи получают темы через существующий ArticleTopicDetector.
 
-Редактируемый список всех источников: `src/database/channels.txt`. Повторный сбор:
+Редактируемый список всех источников: `src/database/channels/channels.txt`. Повторный сбор:
 
 ```powershell
-.\update.cmd --resources-file src/database/channels.txt --limit 1000 --report model_tests/results/all_channels_collection.json
+.\update.cmd --resources-file src/database/channels/channels.txt --limit 1000 --report model_tests/results/all_channels_collection.json
 ```
 
 Подробные свидетельства проверки: `model_tests/results/selected_channels.json`, отчёт сбора `additional_channels_collection_20261021.json`, аудит `expanded_collection_validation.json`, контроль исходных статей `expansion_integrity.json`.

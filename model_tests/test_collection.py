@@ -162,7 +162,7 @@ class FakeTexts:
     async def upsert(self, article_id, topic, text, published_at=None):
         self.rows[article_id] = {"topic": topic, "text": text, "published_at": published_at}
 
-    async def get(self, article_id):
+    async def get(self, article_id, *, for_update=False):
         return self.rows.get(article_id)
 
     async def update_topic(self, article_id, topic):
@@ -183,10 +183,15 @@ class FakeSources:
 class FakeMetrics:
     def __init__(self):
         self.calls = []
+        self.rows = {}
+
+    async def get(self, article_id):
+        return self.rows.get(article_id)
 
     async def upsert(self, article_id, views, reactions, comments, audience, *, collected_at=None):
         self.last = (article_id, views, reactions, comments, audience)
         self.calls.append(self.last)
+        self.rows[article_id] = {'collected_at': collected_at}
 
 
 class FakeVectors:
@@ -270,7 +275,7 @@ class CollectionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_update_deletes_expired_articles_even_with_empty_history(self):
         as_of = datetime(2026, 10, 22, 12, tzinfo=timezone.utc)
-        cutoff = as_of - timedelta(days=14)
+        cutoff = as_of - timedelta(days=7)
         collector = TGdataCollection(FakeConnection(), FakeClient([]), FakeEmbedder(),
                                      FakeTopicDetector(), as_of=as_of,clock=lambda:as_of)
         collector.texts, collector.resources = FakeTexts(), FakeResources()
@@ -292,16 +297,16 @@ class CollectionTests(unittest.IsolatedAsyncioTestCase):
     async def test_update_prunes_once_per_cutoff_and_uses_configured_age(self):
         as_of = datetime(2026, 10, 22, 12, tzinfo=timezone.utc)
         collector = TGdataCollection(FakeConnection(), FakeClient([]), FakeEmbedder(),
-                                     FakeTopicDetector(), as_of=as_of,clock=lambda:as_of, max_age_days=7)
+                                     FakeTopicDetector(), as_of=as_of,clock=lambda:as_of, max_age_days=6)
         collector.texts, collector.resources = FakeTexts(), FakeResources()
         article_id = article_id_for("TG", 42, 1)
-        collector.texts.rows[article_id] = {"published_at": as_of - timedelta(days=6)}
+        collector.texts.rows[article_id] = {"published_at": as_of - timedelta(days=5)}
         with patch("src.database.resources.telegram.collector.Channel", FakeChannel), patch(
             "src.database.resources.telegram.collector.GetFullChannelRequest", lambda channel: channel
         ):
             await collector.update("@first")
             await collector.update("@second")
-            self.assertEqual(collector.texts.cleanup_cutoffs, [as_of - timedelta(days=7)])
+            self.assertEqual(collector.texts.cleanup_cutoffs, [as_of - timedelta(days=6)])
             self.assertIn(article_id, collector.texts.rows)
             collector.as_of = as_of + timedelta(days=1)
             await collector.update("@first")
@@ -371,17 +376,17 @@ class CollectionTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(collector.embedder.calls, [])
             self.assertEqual(collector.metrics.calls, [])
 
-    def test_publication_window_has_strict_two_day_and_fourteen_day_boundaries(self):
+    def test_publication_window_has_strict_two_and_seven_day_boundaries(self):
         as_of = datetime(2026, 10, 21, 12, tzinfo=timezone.utc)
-        for age in (timedelta(days=2), timedelta(days=14), timedelta(days=30), timedelta(days=-1)):
+        for age in (timedelta(days=2), timedelta(days=7), timedelta(days=8), timedelta(days=-1)):
             self.assertFalse(BDdataCollection.is_article_in_window(as_of - age, as_of))
-        for age in (timedelta(days=2, microseconds=1), timedelta(days=14) - timedelta(microseconds=1)):
+        for age in (timedelta(days=2, microseconds=1), timedelta(days=7) - timedelta(microseconds=1)):
             published = as_of - age
             self.assertTrue(BDdataCollection.is_article_in_window(published, as_of))
             self.assertTrue(BDdataCollection.is_article_in_window(
                 published.astimezone(timezone(timedelta(hours=3))), as_of))
         self.assertFalse(BDdataCollection.is_article_in_window(None, as_of))
-        self.assertFalse(BDdataCollection.is_article_in_window(as_of - timedelta(days=8), as_of, timedelta(days=7)))
+        self.assertTrue(BDdataCollection.is_article_in_window(as_of - timedelta(days=8), as_of, timedelta(days=9)))
         for maximum in (2, -1, float("nan"), float("inf")):
             with self.assertRaises(ValueError):
                 TGdataCollection(FakeConnection(), FakeClient([]), FakeEmbedder(),
@@ -394,7 +399,7 @@ class CollectionTests(unittest.IsolatedAsyncioTestCase):
                                    replies=SimpleNamespace(replies=0))
                     for index, (age, body) in enumerate([
                         (1, "Fresh"), (3, ""), (3, "First"), (4, "Second"),
-                        (14, "Too old"), (15, "Unvisited"),
+                        (7, "Too old"), (8, "Unvisited"),
                     ], start=1)]
         collector = TGdataCollection(FakeConnection(), FakeClient(messages), FakeEmbedder(),
                                      FakeTopicDetector(), as_of=as_of,clock=lambda:as_of)
@@ -412,6 +417,28 @@ class CollectionTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(collector.last_result.created, 0)
             self.assertEqual(collector.last_result.updated, 2)
             self.assertTrue(all(row["published_at"] is not None for row in collector.texts.rows.values()))
+
+    async def test_late_read_preserves_newer_article_contents(self):
+        now = datetime(2026, 10, 21, 12, tzinfo=timezone.utc)
+        message = SimpleNamespace(id=7, raw_text="Latest", date=now - timedelta(days=3), action=None,
+                                 views=20, reactions=SimpleNamespace(results=[]), replies=SimpleNamespace(replies=0))
+        collector = TGdataCollection(FakeConnection(), FakeClient([message]), FakeEmbedder(), FakeTopicDetector(),
+                                     as_of=now, clock=lambda: now)
+        collector.resources, collector.texts = FakeResources(), FakeTexts()
+        collector.sources, collector.metrics, collector.vectors = FakeSources(), FakeMetrics(), FakeVectors()
+        article = article_id_for("TG", 42, 7)
+        with patch("src.database.resources.telegram.collector.Channel", FakeChannel), patch(
+            "src.database.resources.telegram.collector.GetFullChannelRequest", lambda channel: channel
+        ):
+            self.assertEqual(await collector.update("@news"), 1)
+            vector = collector.vectors.rows[article]
+            message.raw_text, message.views = "Old", 10
+            collector.clock = lambda: now - timedelta(hours=1)
+            self.assertEqual(await collector.update("@news"), 0)
+        self.assertEqual(collector.last_result.details['skipped_stale_reads'], 1)
+        self.assertEqual(collector.texts.rows[article]['text'], "Latest")
+        self.assertIs(collector.vectors.rows[article], vector)
+        self.assertEqual(len(collector.metrics.calls), 1)
 
     async def test_update_skips_recent_and_undated_articles(self):
         as_of = datetime(2026, 10, 13, 12, tzinfo=timezone.utc)

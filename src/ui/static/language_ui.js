@@ -1,4 +1,5 @@
 /** A separate, cancellable proofreading request and an overlap-aware popup. */
+import { BackgroundJob } from "./background_job.mjs";
 const $ = id => document.getElementById(id);
 const labels = { spelling: "Орфография", punctuation: "Пунктуация", grammar: "Грамматика", syntax: "Синтаксис" };
 function node(tag, className, text) {
@@ -9,12 +10,12 @@ function node(tag, className, text) {
 
 export class LanguageUI {
   constructor(state, api, { render, changed, toast }) {
-    this.state = state; this.api = api; this.renderAll = render; this.changed = changed; this.toast = toast;
-    this.status = "idle"; this.message = ""; this.sequence = 0; this.job = null; this.creation = null;
+    this.state = state; this.renderAll = render; this.changed = changed; this.toast = toast;
+    this.status = "idle"; this.message = ""; this.checkJob = new BackgroundJob(api, "/api/language-checks");
     this.partial = false;
-    this.cancellation = Promise.resolve(); this.openIds = []; this.anchor = { x: 20, y: 120 }; this.enabled = true;
+    this.openIds = []; this.anchor = { x: 20, y: 120 };
     $("check-language").addEventListener("click", () => this.check());
-    $("cancel-language").addEventListener("click", async () => { await this.cancel(); this.status = "idle"; this.render(); });
+    $("cancel-language").addEventListener("click", () => { void this.cancel(); this.render(); });
     $("close-language-popup").addEventListener("click", () => this.close());
     $("next-language-error").addEventListener("click", () => this.next());
     $("language-fixes").addEventListener("click", event => {
@@ -25,7 +26,7 @@ export class LanguageUI {
           this.state.acceptLanguage(id); $("editor").value = this.state.text; this.changed(); this.toast("Исправление принято");
         } else { this.state.rejectLanguage(id); this.toast("Исправление пропущено"); }
         this.openIds = this.openIds.filter(value => this.state.languagePending.some(i => i.id === value));
-        this.renderAll(); this.renderPopup();
+        this.renderAll();
       } catch (error) { this.message = error.message; this.invalidate(); this.status = "error"; this.renderAll(); }
     });
     document.addEventListener("pointerdown", event => {
@@ -36,16 +37,9 @@ export class LanguageUI {
     window.addEventListener("resize", () => this.close());
   }
   close() { this.openIds = []; $("language-popup").hidden = true; }
-  async cancel() {
-    this.sequence++;
-    const active = this.job, creation = this.creation; this.job = this.creation = null;
+  cancel() {
     if (this.status === "loading") this.status = "idle";
-    this.cancellation = this.cancellation.then(async () => {
-      let id = active;
-      if (creation) { try { id = (await creation).id; } catch { return; } }
-      if (id) { try { await this.api(`/api/language-checks/${id}`, { method: "DELETE" }); } catch { /* Stale output stays ignored. */ } }
-    });
-    return this.cancellation;
+    return this.checkJob.cancel();
   }
   invalidate() {
     const checked = this.status !== "idle" || this.state.issues.length;
@@ -54,39 +48,25 @@ export class LanguageUI {
   }
   async check() {
     if (!this.state.text.trim()) return;
-    await this.cancel(); const sequence = ++this.sequence, text = this.state.text;
+    const text = this.state.text;
     this.state.issues = []; this.state.languageCheck = null; this.partial = false; this.close(); this.status = "loading"; this.renderAll();
-    try {
-      const creation = this.api("/api/language-checks", { method: "POST", body: { text } }); this.creation = creation;
-      const job = await creation; if (this.creation === creation) this.creation = null;
-      if (sequence !== this.sequence || text !== this.state.text) {
-        void this.api(`/api/language-checks/${job.id}`, { method: "DELETE" }).catch(() => {}); return;
-      }
-      this.job = job.id;
-      while (sequence === this.sequence && text === this.state.text) {
-        await new Promise(resolve => setTimeout(resolve, 1000));
-        if (sequence !== this.sequence || text !== this.state.text) return;
-        const current = await this.api(`/api/language-checks/${job.id}`);
-        if (sequence !== this.sequence || text !== this.state.text) return;
-        if (current.status === "succeeded") {
-          if (current.result.offset_unit !== "utf16") throw new Error("Неизвестный формат позиций ошибок.");
-          this.state.loadLanguage(current.result.issues); this.status = "ready"; this.job = null;
-          this.partial = Boolean(current.result.unchecked_sentences?.length);
-          this.message = (current.result.warnings || []).join(" ");
-          this.state.languageCheck = { partial: this.partial, message: this.message }; this.renderAll();
-          this.toast(this.partial ? "Проверка выполнена частично — см. предупреждение" : this.state.languagePending.length ? `Найдено исправлений: ${this.state.languagePending.length}` : "Языковых ошибок не найдено"); return;
-        }
+    await this.checkJob.start({ text }, {
+      current: () => text === this.state.text,
+      done: current => {
         if (current.status === "failed") throw new Error(current.error || "Не удалось проверить текст.");
-        if (current.status === "cancelled") { this.status = "idle"; this.job = null; this.renderAll(); return; }
-      }
-    } catch (error) {
-      if (sequence === this.sequence && text === this.state.text) {
-        this.status = "error"; this.message = error.message; this.job = null; this.renderAll();
-      }
-    }
+        if (current.status === "cancelled") { this.status = "idle"; this.renderAll(); return; }
+        if (current.result.offset_unit !== "utf16") throw new Error("Неизвестный формат позиций ошибок.");
+        this.state.loadLanguage(current.result.issues); this.status = "ready";
+        this.partial = Boolean(current.result.unchecked_sentences?.length);
+        this.message = (current.result.warnings || []).join(" ");
+        this.state.languageCheck = { partial: this.partial, message: this.message }; this.renderAll();
+        this.toast(this.partial ? "Проверка выполнена частично — см. предупреждение" : this.state.languagePending.length ? `Найдено исправлений: ${this.state.languagePending.length}` : "Языковых ошибок не найдено");
+      },
+      fail: error => { this.status = "error"; this.message = error.message; this.renderAll(); },
+    });
   }
   render() {
-    $("check-language").disabled = !this.state.text.trim() || !this.enabled || this.status === "loading";
+    $("check-language").disabled = !this.state.text.trim() || this.status === "loading";
     $("check-language").querySelector("span").textContent = this.status === "loading" ? "Проверяем текст…" : "Проверить орфографию и пунктуацию";
     $("cancel-language").hidden = this.status !== "loading";
     $("next-language-error").hidden = !this.state.languagePending.length;

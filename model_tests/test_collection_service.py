@@ -228,7 +228,7 @@ class CollectionServiceTests(unittest.IsolatedAsyncioTestCase):
         factory.assert_called_once()
         client.__aexit__.assert_awaited_once()
         collection_factory.assert_called_once_with(self.connection, client, self.embedder,
-            max_age_days=14, as_of=self.options.as_of)
+            max_age_days=7, as_of=self.options.as_of)
 
     def test_resources_are_deduplicated_after_source_normalization(self):
         with TemporaryDirectory() as folder:
@@ -246,6 +246,7 @@ class CollectionServiceTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError): registry.get("unknown")
         args = parse_args(["update", "jeteed", "--resources-file", "channels.txt"], registry=registry)
         self.assertEqual((args.source, args.limit, args.resources_file), (None, 1000, Path("channels.txt")))
+        self.assertEqual(args.max_age_days, 7)
         self.assertEqual(parse_args(["login", "--source", "TG"], registry=registry).source, "TG")
         self.assertEqual(parse_args(["login", "--source", "web"], registry=registry).source, "WEB")
         self.assertIsNone(parse_args(["login"], registry=registry).source)
